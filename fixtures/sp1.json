@@ -1,0 +1,67 @@
+{
+  "description": "SP1 6.0.1 Groth16 (BN254) proof of the Coins/SP1 withdrawal program. Coordinates are little-endian hex without trailing zero bytes; G2 coordinates are x0, x1, y0, y1 with x = x0 + x1 u.",
+  "sp1_version": "6.0.1",
+  "groth16_vk_sha256": "0e78f4db7a6771a3a6a7d9c3b0de6fe73d58781368967a7fe84d87aefffec896",
+  "public_inputs_be": [
+    "005e257d4bd5863d650b8d4b4fcbe4b4ced70db2e31088e4029b7cb7c27fa8ba",
+    "0bc983fe118c5088188dd51b1403d95dfab89f541d8c97b5c0d9427469be0688",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "008cd56e10c2fe24795cff1e1d1f40d3a324528d315674da45d26afb376e8670",
+    "0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "public_inputs_note": "SP1's wrapper has five public inputs: program key, public-values digest, exit code, vk root, proof nonce. The key has the constant ones (0, 2, 3) folded into ic0; ic1 and ic2 belong to the digest (1) and the nonce (4).",
+  "key": {
+    "alpha": [
+      "3a6ebe350f4c9b104ed46ee0702375fd9fa438d537281c51ec47ee8abced3828",
+      "22da5a0dc7c23810fd050277bc2e7c468640f3597b1306a7bac77bf05cedbe1c"
+    ],
+    "beta": [
+      "33f9aa54f72d2d16ba77cc79880527da5809fcaee7f1baf2ac88eb0e6657642f",
+      "45fdb9159a20525a33e5ca9256da2607571f44cae6336dd73aba4f1284be8c02",
+      "9f7e7ff8d24939694b911bd89022656c8cf86e6e043e36d9c0173b7216983910",
+      "c4d6867789d99ecbc05c0fbd6cdd4252e824359d509213d8dc2f2a68ca0aa716"
+    ],
+    "gamma": [
+      "edf692d95cbdde46ddda5ef7d422436779445c5e66006a42761e1f12efde0018",
+      "c212f3aeb785e49712e7a9353349aaf1255dfb31b7bf60723a480d9293938e19",
+      "aa7dfa6601cce64c7bd3430c69e7d1e38f40cb8d8071ab4aeb6d8cdba55ec812",
+      "5b9722d1dcdaac55f38eb37033314bbc95330c69ad999eec75f05f58d0890609"
+    ],
+    "delta": [
+      "b145245b045244dec38e589e22d50edbcf90eda58158e5643a180debe956da08",
+      "fa7a811fa72220b28153156f4d585888db359ca6f12b48a7f4d7c50527b6212f",
+      "24231943e65b88bc6209a5801537d7c47b6b6e42eec476a6172b108613f35e08",
+      "02768aaf112fd4de8391c577c8c7e9f774377de706079fa2a946c50a7c54c319"
+    ],
+    "ic": [
+      [
+        "1c6ff435e2b7d77c1c3b0a90b2f8f1c3aa90d6dcc2acb6137dfcac6c092ca305",
+        "7070bc1c3a052ffbb8ddc809aefffd3ed2edcf59c548a0cc07d941c6be846a24"
+      ],
+      [
+        "d6b2d2402dda8fefe70acebace5a652e5e6e7915a99b8748a2599330a2718c25",
+        "91a39039abb225580401b6d2b58c43a38d1df8e4b3938880c690eef53ed73c0b"
+      ],
+      [
+        "16f90ce6895eda27193d7c930e92bf652997e55bc5a06952c3ab640ba34e4722",
+        "34d376f5ff22184b0a021469c3082811c52e70ef9757a78d93755ca94cd62d27"
+      ]
+    ]
+  },
+  "proof": {
+    "a": [
+      "b08aa1f4c46be8dd300c2a2692c82d98b12fd589e963bc0f7c9ef851ebcc510c",
+      "a0841dc9456aaad54b9e257043e31992e0bc9d9b44c13d995de7ed6955e91c09"
+    ],
+    "b": [
+      "a6e9680d15d724a438d5162ce7ec9f4d52ab8d83c4b63d9189f08c33b08c1f1a",
+      "c7482ef3159ea4f5cc7e1301c3f38e4bb3a50c533f871f7347cbc68cd7077121",
+      "b017165e397ff03af88a7b5fbbb8f2656b347d034da8a229449123675b239820",
+      "e24dc42ff3a06d6cf696d6b00ad335ec5a29ca310556ff6d7742957480f94629"
+    ],
+    "c": [
+      "54a1175e5e269ee9e4115bc28108c1a994c44e0cbbb94aab3586813b73e25202",
+      "7793ddc12e4c5c9a303141746d41db5cc3827f97d804ab78ec426e589eabaf1d"
+    ]
+  }
+}
