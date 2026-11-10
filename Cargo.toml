@@ -3,6 +3,7 @@ name = "groth16-fs-verifier"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "MIT"
 description = "A BN254 Groth16 verifier in Bitcoin Script (Tapleaf 0xC2) by random evaluation"
 
 [dependencies]
