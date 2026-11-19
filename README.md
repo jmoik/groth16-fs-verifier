@@ -1,8 +1,10 @@
-# Groth16 verifier in Bitcoin Script by random evaluation
+# Groth16 verification in Bitcoin Script with GSR
 
-A BN254 Groth16 verifier for Tapleaf 0xC2 scripts (GSR: BIP 440 varops, BIP 441 restored opcodes, and the
-reusable-macros draft). A spend that verifies an SP1 6.0.1 proof weighs **22,099 WU**, 0.55% of a block. A
-direct port of a conventional verifier weighs 285,655 WU for the same proof.
+A proof of concept: one Taproot spend verifies a BN254 Groth16 proof in Bitcoin Script, using the Great Script
+Restoration (GSR) for Tapleaf 0xC2 (BIP 440 varops, BIP 441 restored opcodes, and the reusable-macros draft).
+The spend that verifies an SP1 6.0.1 proof weighs **22,099 WU**, 0.55% of a block. A direct port of a
+conventional verifier weighs 285,655 WU for the same proof; the ten techniques in
+[How the size is reached](#how-the-size-is-reached) close the gap.
 
 This is research code. GSR is a proposal and is not active. The code has had two independent automated reviews
 (LLM agents), but no human audit. See [Soundness notes](#soundness-notes) for what a deployment would still need.
@@ -57,7 +59,7 @@ measured gain in the version history, applied to today's weight. Estimates are e
 gains do not simply add up.
 
 The tricks are not independent. Tricks 2 and 3 only exist within trick 1. With trick 1 removed, the cheapest
-known form is the deterministic verifier, which keeps tricks 4, 8 and 10 and uses its own forms of 5 to 7.
+known form is the direct verifier, which keeps tricks 4, 8 and 10 and uses its own forms of 5 to 7.
 
 ### 1. Random evaluation instead of Fp12 arithmetic
 
@@ -76,8 +78,8 @@ from everything. The key is not hashed, because the script commits to it.
 A false claim passes only if ρ or z is a root of a nonzero polynomial. That is at most 35 roots for ρ and about
 170 for z, out of p ≈ 2^254. The probability is about 2^-246 per attempt.
 
-- **If removed:** compute in Fp12 exactly, which is a deterministic verifier. The SHA256 random-oracle
-  assumption goes away. The earlier deterministic verifier (lazy reduction, projective walks, residue witness,
+- **If removed:** compute in Fp12 exactly, which is a direct verifier. The SHA256 random-oracle
+  assumption goes away. The earlier direct verifier (lazy reduction, projective walks, residue witness,
   comb `vk_x`) funds this proof at 59,896 WU with two inputs. Affine walks would lower that, but this was not
   measured.
 
@@ -308,13 +310,16 @@ rejected. It also runs `gsr check` and checks that the committed script unrolls 
 the attribution to `out/attribute.json`. The weight assumes one input, one output with a 34-byte script and a
 33-byte control block.
 
-## History
+## Earlier versions
 
 | Verifier | Funded weight (SP1) |
 | --- | ---: |
 | Direct port of a conventional verifier | 285,655 WU |
-| Deterministic, optimized (lazy reduction, comb `vk_x`, residue witness) | 59,896 WU |
+| Direct, optimized (lazy reduction, comb `vk_x`, residue witness) | 59,896 WU |
 | Random evaluation, two public inputs | 23,428 WU |
 | **Random evaluation, one public input** | **22,099 WU** |
 
-The earlier verifiers and their measurements are on branch `claude/musing-dirac-86919d` at `c608d69`.
+The earlier versions were measured the same way but are not part of this repository.
+
+Branch `field-register` verifies the same proof without Fiat–Shamir in 14,604 WU, using draft field-register
+opcodes that go beyond GSR.
