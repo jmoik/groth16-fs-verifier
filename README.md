@@ -4,7 +4,8 @@ A proof of concept: one Taproot spend verifies a BN254 Groth16 proof in Bitcoin 
 Restoration (GSR) for Tapleaf 0xC2 (BIP 440 varops, BIP 441 restored opcodes, and the reusable-macros draft).
 The spend that verifies an SP1 6.0.1 proof weighs **22,099 WU**, 0.55% of a block. A direct port of a
 conventional verifier weighs 285,655 WU for the same proof; the ten techniques in
-[How the size is reached](#how-the-size-is-reached) close the gap.
+[How the size is reached](#how-the-size-is-reached) close the gap. [NOTES.md](NOTES.md) collects what the work
+taught about proof systems in Script.
 
 This is research code. GSR is a proposal and is not active. The code has had two independent automated reviews
 (LLM agents), but no human audit. See [Soundness notes](#soundness-notes) for what a deployment would still need.
