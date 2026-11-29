@@ -1,6 +1,6 @@
 # eval_ab, run 1 times
-in z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 ab0 ab1 ab2 ab3 ab4 ab5
-out z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 fixed
+in z2 z4 z6 z8 z10 cp cm z3 uz3 vx vy cx cy bx0 bx1 by0 by1 ax ay h1 h2 h3 ab0 ab1 ab2 ab3 ab4 ab5
+out z2 z4 z6 z8 z10 cp cm z3 uz3 vx vy cx cy bx0 bx1 by0 by1 ax ay h1 h2 h3 fixed
 fixed_1 = z2 ab1 : MUL
 fixed_2 = ab0 fixed_1 : ADD
 fixed_3 = z4 ab2 : MUL

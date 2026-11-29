@@ -1,6 +1,6 @@
 # setup_front, run 1 times
 in z z2 z4 z6 z8 z10 qz rho gc0 gc1 gc2 gc3 gc4 gc5 bx0 bx1 by0 by1 ax ay cx cy vx vy
-out rhs rho z z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy z2 z4 v25 v34 gc3 v35 gc4 v36 gc5
+out rhs rho z z2 z4 z6 z8 z10 cp cm z3 uz3 vx vy cx cy bx0 bx1 by0 by1 ax ay z2 z4 v25 v34 gc3 v35 gc4 v36 gc5
 v24 = z z2 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
 v25_1 = z6 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
 v25_2 =  : 9

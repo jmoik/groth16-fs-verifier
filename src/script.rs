@@ -66,12 +66,6 @@ fn pair_names() -> String {
     format!("{} x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3", fixed.join(" "))
 }
 
-/// The pair items before `block_k` appends `k0, k1, yq` to each block.
-fn base_pair_names() -> String {
-    let fixed = ["g", "d", "b"].map(|w| format!("xz_{w} uxz_{w} yp_{w} qx0_{w} qx1_{w} qy0_{w} qy1_{w}"));
-    format!("{} x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3", fixed.join(" "))
-}
-
 /// `C`, the pair items and the running product.
 fn state_names() -> String {
     format!("rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 {} pp pm", pair_names())
@@ -703,7 +697,11 @@ fn setup_front_program() -> (Program, Vec<V>) {
         tower.push(gc[k + 3]);
     }
     let mut outputs = vec![rhs, rho, z, z2, z4, z6, z8, z10, c_plus, c_minus, z3_biased, uz3];
-    outputs.extend(&inputs[14..24]);
+    // Order points as [vx, vy, cx, cy, B(4), ax, ay] so blocks build top-down (B, delta, gamma).
+    outputs.extend([
+        inputs[22], inputs[23], inputs[20], inputs[21],
+        inputs[14], inputs[15], inputs[16], inputs[17], inputs[18], inputs[19],
+    ]);
     outputs.extend([copy(&mut program, z2), copy(&mut program, z4), u]);
     outputs.extend(tower);
     program.name(
@@ -756,7 +754,7 @@ fn eval_ab_program() -> (Program, Vec<V>) {
     let (mut program, inputs) = bounded(28, &[7]);
     program.name(
         &inputs,
-        "z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 ab0 ab1 ab2 ab3 ab4 ab5",
+        "z2 z4 z6 z8 z10 cp cm z3 uz3 vx vy cx cy bx0 bx1 by0 by1 ax ay h1 h2 h3 ab0 ab1 ab2 ab3 ab4 ab5",
     );
     let powers = &inputs[0..5];
     let ab = &inputs[22..28];
@@ -787,55 +785,6 @@ fn tail_half_program() -> (Program, Vec<V>) {
     let out = program.sop_pinned(vec![(1, Term::Mul(a2, f3))]);
     program.name(&[out], "val");
     (program, vec![h1, h2, h3, fixed, out])
-}
-
-/// Final phase of setup: build the three pair blocks and initial running products.
-fn setup_blocks_program() -> (Program, Vec<V>) {
-    let (mut program, inputs) = bounded(31, &[8]);
-    program.name(
-        &inputs,
-        "z z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy tm tp u gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1",
-    );
-    let (z, z2, z4, z6, z8, z10, cp, cm, z3_biased, uz3) = (
-        inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], inputs[6], inputs[7], inputs[8], inputs[9],
-    );
-    let b = &inputs[10..14];
-    let (ax, ay, cx, cy, vx, vy) = (inputs[14], inputs[15], inputs[16], inputs[17], inputs[18], inputs[19]);
-    let (tail_minus, tail_plus, u) = (inputs[20], inputs[21], inputs[22]);
-    let (gamma, delta) = (&inputs[23..27], &inputs[27..31]);
-
-    let mut outputs = vec![z, z2, z4, z6, z8, z10, cp, cm, tail_plus, tail_minus, z3_biased, uz3];
-    let mut points = Vec::new();
-    let mut block = |program: &mut Program, x: V, y: V, q: [V; 4], t: [V; 4]| {
-        let xz = program.sop_pinned(vec![(1, Term::Mul(x, z))]);
-        let uxz = program.sop_pinned(vec![(1, Term::Mul(u, xz))]);
-        outputs.extend([xz, uxz, y]);
-        outputs.extend(q);
-        points.extend(t);
-    };
-    let claimed_y = program.sop(vec![(1, Term::Lin(vy)), (1, Term::Const(y_bias()))], false);
-    let cy = program.sop(vec![(1, Term::Lin(cy)), (1, Term::Const(y_bias()))], false);
-    let negate =
-        |program: &mut Program, v: V| program.sop(vec![(1, Term::Const(p())), (-1, Term::Lin(v))], false);
-    for (point, x, y) in [(gamma, vx, claimed_y), (delta, cx, cy)] {
-        let t: [V; 4] = std::array::from_fn(|i| point[i]);
-        let q = [
-            negate(&mut program, t[0]),
-            negate(&mut program, t[1]),
-            copy(&mut program, t[2]),
-            copy(&mut program, t[3]),
-        ];
-        block(&mut program, x, y, q, t);
-    }
-    let negated = program.sop(vec![(1, Term::Const(y_bias())), (-1, Term::Lin(ay))], false);
-    let q = [negate(&mut program, b[0]), negate(&mut program, b[1]), b[2], b[3]];
-    let t = [b[0], b[1], copy(&mut program, b[2]), copy(&mut program, b[3])];
-    block(&mut program, ax, negated, q, t);
-    outputs.extend(points);
-    outputs.push(copy(&mut program, cm));
-    outputs.push(copy(&mut program, cp));
-    program.name(&outputs[8..], &format!("tp tm z3 uz3 {} pp pm", base_pair_names()));
-    (program, outputs)
 }
 
 /// Append a block's chord-line invariants `(K0, K1, YQ)` given the block and `(z3, uz3)`:
@@ -1050,7 +999,7 @@ macro_rules! schedules {
 /// schedule`. The test `schedules_are_current` verifies it.
 const SCHEDULES: &[(&str, &str)] = schedules!(
     "powers_z", "horner6", "curve_b", "setup_front", "fp2_conj_mul", "eval_tower", "eval_ab", "tail_half",
-    "setup_blocks", "block_k", "square", "residue_plus", "residue_minus", "tail", "group_end", "comb_first",
+    "block_k", "square", "residue_plus", "residue_minus", "tail", "group_end", "comb_first",
     "comb_second", "inverse_tangent", "inverse_chord", "double0", "double1", "double2",
     "add_plus0", "add_plus1", "add_plus2", "add_minus0", "add_minus1", "add_minus2",
 );
@@ -1071,7 +1020,6 @@ pub fn listings() -> Vec<(String, String)> {
         ("eval_tower".into(), eval_tower_program(), 3),
         ("eval_ab".into(), eval_ab_program(), 1),
         ("tail_half".into(), tail_half_program(), 2),
-        ("setup_blocks".into(), setup_blocks_program(), 1),
         ("block_k".into(), block_k_program(), 9),
         ("square".into(), square_program(), count(Op::Square)),
         ("residue_plus".into(), factor_program([1, 0], false), count(Op::Residue(1))),
@@ -1372,24 +1320,108 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         out.extend([OP_PICK, OP_SUB]);
         out.extend(&tail_half);
         out.extend([OP_TOALTSTACK, OP_2DROP, OP_2DROP, OP_FROMALTSTACK, OP_FROMALTSTACK, OP_FROMALTSTACK]);
-        for constant in key.gamma.iter().chain(&key.delta) {
+        // Stack: [z..cm(8), z3, uz3, vx, vy, cx, cy, B(4), ax, ay, tm, tp, u] (23 items).
+        // Move (tp, tm, z3, uz3, u) below the 10 point items.
+        out.extend([OP_TOALTSTACK, OP_SWAP]);
+        for _ in 0..2 {
+            push_index(out, 13);
+            out.push(OP_ROLL);
+        }
+        out.push(OP_FROMALTSTACK);
+        for _ in 0..10 {
+            push_index(out, 14);
+            out.push(OP_ROLL);
+        }
+        // Build [xz, uxz, yp, p-q0, p-q1, q2, q3] from [x, yp, q0, q1, q2, q3, z, u].
+        let mk_block = |out: &mut Vec<u8>| {
+            out.push(OP_TOALTSTACK);
+            push_index(out, 6);
+            out.extend([OP_ROLL, OP_MUL]);
+            push_number(out, &p);
+            out.extend([OP_MOD, OP_DUP, OP_FROMALTSTACK, OP_MUL]);
+            push_number(out, &p);
+            out.push(OP_MOD);
+            push_index(out, 6);
+            out.push(OP_ROLL);
+            for _ in 0..2 {
+                push_number(out, &p);
+                push_index(out, 7);
+                out.extend([OP_ROLL, OP_SUB]);
+            }
+            for _ in 0..2 {
+                push_index(out, 6);
+                out.push(OP_ROLL);
+            }
+        };
+        let block_k = scheduled("block_k");
+        // Block 2 (B, top 6 items: B(4), ax, ay): yp_b = 2p - ay.
+        push_number(out, &p);
+        out.extend([OP_2MUL, OP_SWAP, OP_SUB, OP_2ROT, OP_2ROT]);
+        push_index(out, 22);
+        out.push(OP_PICK);
+        push_index(out, 11);
+        out.push(OP_PICK);
+        mk_block(out);
+        push_index(out, 13);
+        out.push(OP_PICK);
+        push_index(out, 13);
+        out.push(OP_PICK);
+        out.extend(&block_k);
+        out.extend([OP_TOALTSTACK; 10]);
+        // Block 1 (delta, top 2 items: cx, cy): yp_d = cy + 2p.
+        push_number(out, &p);
+        out.extend([OP_2MUL, OP_ADD]);
+        for constant in &key.delta {
             push_number(out, constant);
         }
-        out.extend(scheduled("setup_blocks"));
-        let block_k = scheduled("block_k");
-        // Append (K0, K1, YQ) to each of the 3 blocks using z3, uz3 below them.
-        out.extend([OP_TOALTSTACK; 14]);
-        for (i, depth) in [22usize, 15, 8].into_iter().enumerate() {
-            push_index(out, depth);
-            out.push(OP_PICK);
-            push_index(out, depth);
-            out.push(OP_PICK);
-            out.extend(&block_k);
-            if i < 2 {
-                out.extend([OP_TOALTSTACK; 10]);
+        push_index(out, 20);
+        out.push(OP_PICK);
+        push_index(out, 9);
+        out.push(OP_PICK);
+        mk_block(out);
+        push_index(out, 11);
+        out.push(OP_PICK);
+        push_index(out, 11);
+        out.push(OP_PICK);
+        out.extend(&block_k);
+        out.extend([OP_TOALTSTACK; 10]);
+        // Block 0 (gamma, top 2 items: vx, vy): yp_g = vy + 2p.
+        push_number(out, &p);
+        out.extend([OP_2MUL, OP_ADD]);
+        for constant in &key.gamma {
+            push_number(out, constant);
+        }
+        push_index(out, 18);
+        out.push(OP_PICK);
+        push_index(out, 7);
+        out.push(OP_PICK);
+        mk_block(out);
+        push_index(out, 9);
+        out.push(OP_PICK);
+        push_index(out, 9);
+        out.push(OP_PICK);
+        out.extend(&block_k);
+        // Drop u under b0(10), then restore b1(10) and b2(10).
+        push_index(out, 10);
+        out.extend([OP_ROLL, OP_DROP]);
+        out.extend([OP_FROMALTSTACK; 20]);
+        // Extract initial T1, T2, T3 from b0, b1, b2 (p - qx0, p - qx1, qy0, qy1).
+        for depth in [26usize, 20, 14] {
+            for _ in 0..2 {
+                push_number(out, &p);
+                push_index(out, depth + 1);
+                out.extend([OP_PICK, OP_SUB]);
+            }
+            for _ in 0..2 {
+                push_index(out, depth);
+                out.push(OP_PICK);
             }
         }
-        out.extend([OP_FROMALTSTACK; 34]);
+        // Push initial pp = cm (idx 7) and pm = cp (idx 6).
+        push_index(out, 46);
+        out.push(OP_PICK);
+        push_index(out, 48);
+        out.push(OP_PICK);
     });
 
     let block_k = scheduled("block_k");
