@@ -135,6 +135,20 @@ def inline(bodies, main, k):
     return new_bodies, sub(main)
 
 
+def cleanup(bodies, main):
+    """Collapse declarations referenced at most once (always lowers bytes and varops)."""
+    changed = True
+    while changed:
+        changed = False
+        _, _, _, occ = stats(bodies, main)
+        for k in range(len(bodies) - 1, -1, -1):
+            if occ[k] <= 1:
+                bodies, main = inline(bodies, main, k)
+                changed = True
+                break
+    return bodies, main
+
+
 def main_():
     ap = argparse.ArgumentParser()
     ap.add_argument("inp")
@@ -145,27 +159,35 @@ def main_():
     script = bytes.fromhex(open(a.inp).read().strip())
     bodies, main = parse(script)
     assert encode(bodies, main) == script, "round trip"
-    base_bytes, base_charge = len(script), charge(bodies, main)
+    base_bytes = len(script)
+    unrolled_len = len(encode([], expand_all(bodies, main)))
+    write_c = 800 + 7 * ((unrolled_len + 7) // 8 * 8)
+
+    def fast_charge(nb, nm):
+        instr, visits, _, _ = stats(nb, nm)
+        substituted = sum(instr[x[1]] for x in nm if x[0] == "ref")
+        return (substituted + sum(visits)) * BASE + write_c
+
+    base_charge = fast_charge(bodies, main)
     exec_varops = a.varops - base_charge
-    def funded(nbytes, ch):
+
+    def funded(nb, nm):
+        nbytes = len(encode(nb, nm))
+        ch = fast_charge(nb, nm)
         w = a.weight + (nbytes - base_bytes)
         v = exec_varops + ch
-        return max(w, -(-(v + 500_000) // 10_000)), w, v
-    best = funded(base_bytes, base_charge)
+        return max(w, -(-(v + 500_000) // 10_000)), w, v, nbytes, ch
+
+    best = funded(bodies, main)
     steps = 0
     while True:
-        instr, visits, main_occ, occ = stats(bodies, main)
-        ranked = []
+        cur_f, cur_w, cur_v, cur_b, _ = best
+        _, visits, main_occ, occ = stats(bodies, main)
+        moves = []
         # 1. Global inlining of declaration k.
-        for k, body in enumerate(bodies):
-            body_len = len(encode([], body))
-            ref_len = 1 + len(cs(k))
-            added = occ[k] * (body_len - ref_len) - (1 + len(cs(body_len)) + body_len)
-            direct = sum(1 for x in body if x[0] == "op")
-            saved = BASE * (visits[k] + main_occ[k] * direct)
-            if saved > 0:
-                ranked.append((saved / max(added, 0.5), "global", k, -1))
-        # 2. Selective inlining of declaration k inside one hot caller j.
+        for k in range(len(bodies)):
+            moves.append(cleanup(*inline(bodies, main, k)))
+        # 2. Selective inlining of declaration k inside one hot caller j (all or one ref).
         for j, body in enumerate(bodies):
             if visits[j] == 0:
                 continue
@@ -176,57 +198,52 @@ def main_():
             for k, cnt in counts.items():
                 if occ[k] == cnt:
                     continue
-                body_len = len(encode([], bodies[k]))
-                ref_len = 1 + len(cs(k))
-                added = cnt * (body_len - ref_len)
-                saved = BASE * cnt * visits[j]
-                if saved > 0:
-                    ranked.append((saved / max(added, 0.5), "sel", k, j))
-        # 3. Selective inlining of one occurrence of declaration k in main.
-        mcounts = {}
-        for x in main:
-            if x[0] == "ref":
-                mcounts[x[1]] = mcounts.get(x[1], 0) + 1
-        for k, cnt in mcounts.items():
-            if occ[k] == cnt:
-                continue
-            body_len = len(encode([], bodies[k]))
-            ref_len = 1 + len(cs(k))
-            added = body_len - ref_len
-            direct = sum(1 for x in bodies[k] if x[0] == "op")
-            saved = BASE * (1 + direct)
-            if saved > 0:
-                ranked.append((saved / max(added, 0.5), "main1", k, -1))
-        ranked.sort(reverse=True)
-        # Apply the best-ratio inlining that lowers the funded weight (or varops at equal weight).
-        for _, kind, k, j in ranked:
-            if kind == "global":
-                nb, nm = inline(bodies, main, k)
-            elif kind == "sel":
                 nb = [list(b) for b in bodies]
                 nb[j] = [y for x in nb[j] for y in (bodies[k] if x[0] == "ref" and x[1] == k else [x])]
-                nm = main
-            else:
-                nb = bodies
-                nm, done = [], False
-                for x in main:
-                    if not done and x[0] == "ref" and x[1] == k:
-                        nm.extend(bodies[k])
-                        done = True
-                    else:
-                        nm.append(x)
-            f = funded(len(encode(nb, nm)), charge(nb, nm))
-            if f[0] < best[0] or (f[0] == best[0] and f[2] < best[2]):
-                bodies, main, best = nb, nm, f
-                steps += 1
-                break
-        else:
+                moves.append(cleanup(nb, main))
+                if cnt > 1:
+                    nb2 = [list(b) for b in bodies]
+                    out_j, done = [], False
+                    for x in nb2[j]:
+                        if not done and x[0] == "ref" and x[1] == k:
+                            out_j.extend(bodies[k])
+                            done = True
+                        else:
+                            out_j.append(x)
+                    nb2[j] = out_j
+                    moves.append(cleanup(nb2, main))
+        # 3. Selective inlining of one occurrence of declaration k in main.
+        for k in {x[1] for x in main if x[0] == "ref"}:
+            if occ[k] == main_occ[k] and main_occ[k] == 1:
+                continue
+            nm, done = [], False
+            for x in main:
+                if not done and x[0] == "ref" and x[1] == k:
+                    nm.extend(bodies[k])
+                    done = True
+                else:
+                    nm.append(x)
+            moves.append(cleanup([list(b) for b in bodies], nm))
+        # Pick the best exact varops-per-byte move that improves funded weight (or bytes/varops at equal weight).
+        best_move = None
+        for nb, nm in moves:
+            f = funded(nb, nm)
+            if f[0] < cur_f or (f[0] == cur_f and (f[1] < cur_w or (f[1] == cur_w and f[2] < cur_v))):
+                db = f[3] - cur_b
+                dv = cur_v - f[2]
+                ratio = (dv / db) if db > 0 else (1e12 + dv - db * 1e6)
+                key = (ratio, -f[0], dv)
+                if best_move is None or key > best_move[0]:
+                    best_move = (key, nb, nm, f)
+        if best_move is None:
             break
+        _, bodies, main, best = best_move
+        steps += 1
     out = encode(bodies, main)
     assert expand_all(*parse(out)) == expand_all(*parse(script)), "unrolls to the same script"
     open(a.out, "w").write(out.hex())
     json.dump({"inlined": steps, "bytes": len(out), "declarations": len(bodies),
-               "unroll_charge": charge(bodies, main), "est_weight": best[1], "est_varops": best[2],
+               "unroll_charge": best[4], "est_weight": best[1], "est_varops": best[2],
                "est_funded": best[0]}, sys.stdout)
     print()
 

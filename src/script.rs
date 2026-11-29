@@ -1104,10 +1104,14 @@ fn comb_data(out: &mut Vec<u8>, key: &Key) {
         push_number(out, &(&entry[0] + p()));
         push_number(out, &(&entry[1] + p()));
     }
-    // Top-bit mask at bit (BITS - 1) + 1 + i * SPACING = BITS + i * SPACING:
-    // shifting M left by 1 each round reads columns 63..0 with a constant shift.
-    let mask = (0..ROWS).fold(BigUint::zero(), |acc, i| acc + (BigUint::one() << (BITS + SPACING * i)));
-    push_number(out, &mask);
+    // Top-bit mask at bit BITS + i * SPACING = ((2^65 + 1)(2^130 + 1)) << 64 (14 B vs 34 B push).
+    out.push(OP_1);
+    push_index(out, SPACING);
+    out.extend([OP_LSHIFT, OP_1, OP_ADD, OP_DUP]);
+    push_index(out, 2 * SPACING);
+    out.extend([OP_LSHIFT, OP_ADD]);
+    push_index(out, BITS);
+    out.push(OP_LSHIFT);
     // Bring M to the top so the caller can move it to the altstack.
     push_index(out, 1 + 2 * ENTRIES);
     out.push(OP_ROLL);
