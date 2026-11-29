@@ -4,17 +4,22 @@
 mod evalscript;
 mod fixtures;
 
-use ark_bn254::{Bn254, Fq, Fq12, Fq2, Fr, G2Affine};
+use ark_bn254::{g2, Bn254, Fq, Fq12, Fq2, Fq6, Fr, G2Affine};
 use ark_ec::pairing::Pairing;
+use ark_ec::short_weierstrass::SWCurveConfig;
 use ark_ec::CurveGroup;
-use ark_ff::{One, Zero};
+use ark_ff::{Field, One, Zero};
 use ark_groth16::{Proof, VerifyingKey};
+use num_bigint::BigUint;
+use sha2::{Digest, Sha256};
 
 use self::evalscript::{eval, Eval};
-use crate::field::{fr, r};
-use crate::opcodes::OP_DROP;
+use crate::field::{fr, p, r};
+use crate::poly::{self, Poly};
+use crate::opcodes::{OP_DROP, OP_EQUALVERIFY, OP_PICK};
+use crate::program::push_number;
 use crate::residue::residue_witness;
-use crate::script::{Op, Schedule};
+use crate::script::{Op, Schedule, BITS};
 use crate::witness::prove;
 use crate::{fold_input, labelled_script, verifier_script, vk_x, witness};
 
@@ -22,6 +27,8 @@ const BUDGET: u64 = 1_000_000_000;
 const FINAL_IDENTITY_FAILS: &str =
     "Script evaluated without error but finished with a false/empty top stack element";
 const VERIFY_FAILS: &str = "Script failed an OP_VERIFY operation";
+const EQUALVERIFY_FAILS: &str = "Script failed an OP_EQUALVERIFY operation";
+const CLEANSTACK_FAILS: &str = "Stack size must be exactly one after execution";
 
 /// The SP1 statement with the nonce folded into the key: one input, the digest.
 fn sp1() -> (VerifyingKey<Bn254>, Proof<Bn254>, Fr) {
@@ -36,6 +43,45 @@ fn sp1() -> (VerifyingKey<Bn254>, Proof<Bn254>, Fr) {
 
 fn run(vk: &VerifyingKey<Bn254>, stack: &[Vec<u8>]) -> Eval {
     eval(&verifier_script(vk), stack, BUDGET)
+}
+
+/// The index of the part whose check rejects the witness, or `None` if the
+/// script runs to the final identity. Execution stops at the first failing
+/// check, so a prefix of the script fails exactly when it contains that check;
+/// a prefix that passes ends with a false top item or an unclean stack.
+fn failing_index(vk: &VerifyingKey<Bn254>, stack: &[Vec<u8>]) -> Option<usize> {
+    let (script, parts) = labelled_script(vk);
+    let passes = |end: usize| {
+        matches!(
+            eval(&script[..end], stack, BUDGET).error.as_deref(),
+            None | Some(FINAL_IDENTITY_FAILS | CLEANSTACK_FAILS)
+        )
+    };
+    let first = parts.partition_point(|part| passes(part.end));
+    (first < parts.len()).then_some(first)
+}
+
+/// The label of the part whose check rejects the witness (see [`failing_index`]).
+fn failing_part(vk: &VerifyingKey<Bn254>, stack: &[Vec<u8>]) -> Option<&'static str> {
+    failing_index(vk, stack).map(|index| labelled_script(vk).1[index].label)
+}
+
+/// The kind of every witness item, deepest first.
+fn item_kinds() -> Vec<&'static str> {
+    let schedule = Schedule::new();
+    let mut kinds = vec!["quotient Q"; schedule.quotient];
+    kinds.extend(["residue class"; 6]);
+    kinds.extend(["proof A, B, C"; 8]);
+    kinds.push("public input");
+    kinds.extend(["claimed vk_x"; 2]);
+    for op in &schedule.ops {
+        match op {
+            Op::Double | Op::Add(_) | Op::PostAdd(_) => kinds.push("step inverses"),
+            Op::GroupEnd => kinds.push("group classes"),
+            _ => {}
+        }
+    }
+    kinds
 }
 
 /// The residue witness of a valid statement.
@@ -109,33 +155,190 @@ fn toy_proofs_accept() {
     assert!(first.verifies() && second.verifies());
     assert_ne!(first.inputs, second.inputs);
     assert_eq!(verifier_script(&first.vk), verifier_script(&second.vk));
-    for statement in [&first, &second] {
-        let witness = witness(&statement.vk, &statement.proof, &statement.inputs[0]);
-        assert!(witness.consistent);
-        let result = run(&statement.vk, &witness.stack);
-        assert!(result.success, "{:?}", result.error);
-    }
     accepts("toy", &first.vk, &first.proof, &first.inputs[0]);
+    let witness = witness(&second.vk, &second.proof, &second.inputs[0]);
+    assert!(witness.consistent);
+    let result = run(&second.vk, &witness.stack);
+    assert!(result.success, "{:?}", result.error);
 }
 
 /// A false statement has no residue witness. The spender's best attempt, the
-/// residue witness of the true statement, fails the final identity.
+/// residue witness of the true statement, fails the final identity. The false
+/// statements are other inputs, and the proof under a key with another nonce
+/// folded in.
 #[test]
 fn false_statement_rejects() {
     let (vk, proof, digest) = sp1();
     let residue = honest_residue(&vk, &proof, &digest);
-    for wrong in [digest + Fr::one(), Fr::zero()] {
+    let statement = fixtures::sp1();
+    let other = fold_input(&statement.vk, &(statement.inputs[1] + Fr::one()));
+    for (key, input) in [(&vk, digest + Fr::one()), (&vk, Fr::zero()), (&other, digest)] {
         let f = Bn254::multi_miller_loop(
-            [-proof.a, vk.alpha_g1, vk_x(&vk, &fr(wrong)), proof.c],
-            [proof.b, vk.beta_g2, vk.gamma_g2, vk.delta_g2],
+            [-proof.a, key.alpha_g1, vk_x(key, &fr(input)), proof.c],
+            [proof.b, key.beta_g2, key.gamma_g2, key.delta_g2],
         );
         assert!(residue_witness(&f.0).is_none());
-        let witness = prove(&vk, &proof, &fr(wrong), Some(residue), None);
+        let witness = prove(key, &proof, &fr(input), Some(residue), None, None);
         assert!(!witness.consistent);
         assert_eq!(
-            run(&vk, &witness.stack).error.as_deref(),
+            run(key, &witness.stack).error.as_deref(),
             Some(FINAL_IDENTITY_FAILS)
         );
+    }
+}
+
+/// A square root in Fp6, whose 2-adicity is 4: `a^((t+1)/2)` is off by a
+/// 16th root of unity.
+fn sqrt6(a: Fq6) -> Option<Fq6> {
+    let order = p().pow(6) - 1u32;
+    let s = order.trailing_zeros().unwrap();
+    let t = &order >> s;
+    let pow = |x: &Fq6, e: &BigUint| x.pow(e.to_u64_digits());
+    let nonresidue = (1u64..)
+        .map(|k| Fq6::new(Fq2::new(Fq::from(k), Fq::one()), Fq2::one(), Fq2::zero()))
+        .find(|n| !pow(n, &(&order >> 1)).is_one())
+        .unwrap();
+    let unity = pow(&nonresidue, &t);
+    let mut root = pow(&a, &((t + 1u32) >> 1));
+    for _ in 0..1u64 << s {
+        if root.square() == a {
+            return Some(root);
+        }
+        root *= unity;
+    }
+    None
+}
+
+/// The weights rho^j keep the group relations apart. For a false statement
+/// the last relation fails; choosing the class at the last boundary so that
+/// the last two relations' odd parts cancel (a quadratic over Fp6, since the
+/// last group squares once) makes their unweighted sum vanish modulo P12. The
+/// weighted sum does not, and the script rejects the witness.
+#[test]
+fn cancelling_relations_reject() {
+    let (vk, proof, digest) = sp1();
+    let residue = honest_residue(&vk, &proof, &digest);
+    let at = item_kinds().iter().rposition(|kind| *kind == "group classes").unwrap();
+    let value = |class: &[BigUint; 6], sign| poly::to_fq12(&poly::class_poly(class, sign));
+    let v = Fq6::new(Fq2::zero(), Fq2::one(), Fq2::zero());
+    let forged = (1u64..)
+        .find_map(|k| {
+            let input = fr(digest + Fr::from(k));
+            let honest = prove(&vk, &proof, &input, Some(residue), None, None);
+            let g: [BigUint; 6] =
+                std::array::from_fn(|i| BigUint::from_bytes_le(&honest.stack[at][32 * i..32 * (i + 1)]));
+            // before = a (g - w) and last = (g + w)^2 y. With g replaced by x,
+            // the odd part y1 x^2 + (a1 + 2 y0) x + v y1 - a0 must vanish.
+            let [.., before, last] = &honest.relations[..] else { unreachable!() };
+            let a = poly::to_fq12(before) * value(&g, -1).inverse().unwrap();
+            let y = poly::to_fq12(last) * value(&g, 1).square().inverse().unwrap();
+            let b = a.c1 + y.c0.double();
+            let c = v * y.c1 - a.c0;
+            let root = sqrt6(b.square() - (y.c1 * c).double().double())?;
+            let x = (root - b) * y.c1.double().inverse().unwrap();
+            let class = poly::class(&poly::from_fq12(&Fq12::new(x, Fq6::one())));
+            Some(prove(&vk, &proof, &input, Some(residue), None, Some(class)))
+        })
+        .unwrap();
+    let odd = |relation: &Poly| poly::to_fq12(relation).c1;
+    assert!(!odd(forged.relations.last().unwrap()).is_zero());
+    assert!(forged.relations.iter().map(odd).sum::<Fq6>().is_zero());
+    assert!(!forged.consistent);
+    assert_eq!(
+        run(&vk, &forged.stack).error.as_deref(),
+        Some(FINAL_IDENTITY_FAILS)
+    );
+}
+
+/// A, B or C off its curve fails the curve checks.
+#[test]
+fn off_curve_points_reject() {
+    let (vk, proof, digest) = sp1();
+    let residue = honest_residue(&vk, &proof, &digest);
+    let (mut a, mut c) = (proof.a, proof.c);
+    a.y += Fq::one();
+    c.y += Fq::one();
+    // B on y^2 = x^3 + b' + delta. The script checks (y^2 - x^3) xi = 3, which
+    // is then 3 + delta xi: off in the real limb only for delta = 1/xi, and in
+    // the imaginary limb only for delta = u/xi.
+    let near_twist = |delta: Fq2| {
+        (1u64..)
+            .find_map(|k| {
+                let x = Fq2::new(Fq::from(k), Fq::zero());
+                let y = (x * x * x + g2::Config::COEFF_B + delta).sqrt()?;
+                Some(G2Affine::new_unchecked(x, y))
+            })
+            .unwrap()
+    };
+    let xi_inverse = Fq2::new(Fq::from(9u64), Fq::one()).inverse().unwrap();
+    let b_real = near_twist(xi_inverse);
+    let b_imaginary = near_twist(Fq2::new(Fq::zero(), Fq::one()) * xi_inverse);
+    for (bad, error) in [
+        (Proof { a, ..proof.clone() }, EQUALVERIFY_FAILS),
+        (Proof { b: b_real, ..proof.clone() }, EQUALVERIFY_FAILS),
+        (Proof { b: b_imaginary, ..proof.clone() }, VERIFY_FAILS),
+        (Proof { c, ..proof.clone() }, EQUALVERIFY_FAILS),
+    ] {
+        let witness = prove(&vk, &bad, &fr(digest), Some(residue), None, None);
+        assert_eq!(failing_part(&vk, &witness.stack), Some("curve checks"));
+        assert_eq!(run(&vk, &witness.stack).error.as_deref(), Some(error));
+    }
+}
+
+/// The script draws rho and z from the SHA256 chain the README specifies:
+/// `h <- SHA256(item || h)` for each item from the top of the stack down,
+/// except the step inverses and the claimed `vk_x`; rho before the quotient,
+/// z after it.
+#[test]
+fn challenges_follow_the_transcript() {
+    let (vk, proof, digest) = sp1();
+    let witness = witness(&vk, &proof, &digest);
+    let number = |state: &[u8]| BigUint::from_bytes_le(state) % p();
+    let (mut state, mut rho) = (Vec::new(), None);
+    for (item, kind) in witness.stack.iter().zip(item_kinds()).rev() {
+        if kind == "quotient Q" && rho.is_none() {
+            rho = Some(number(&state));
+        }
+        if !matches!(kind, "step inverses" | "claimed vk_x") {
+            state = Sha256::digest([&item[..], &state[..]].concat()).to_vec();
+        }
+    }
+    // After the challenges: z, z^2, Q(z^2), rho, then 17 items above them.
+    let (script, parts) = labelled_script(&vk);
+    let end = parts.iter().find(|part| part.label == "challenges").unwrap().end;
+    let mut probe = script[..end].to_vec();
+    for (depth, value) in [(20u32, number(&state)), (17, rho.unwrap())] {
+        push_number(&mut probe, &BigUint::from(depth));
+        probe.push(OP_PICK);
+        push_number(&mut probe, &value);
+        probe.push(OP_EQUALVERIFY);
+    }
+    let error = eval(&probe, &witness.stack, BUDGET).error;
+    assert_eq!(error.as_deref(), Some(CLEANSTACK_FAILS));
+}
+
+/// A wrong step inverse fails its own step's check, in a tangent step with a
+/// comb round, in one without, and in a chord step.
+#[test]
+fn wrong_step_inverse_rejects() {
+    let (vk, proof, digest) = sp1();
+    let honest = witness(&vk, &proof, &digest);
+    let inverses: Vec<usize> = (item_kinds().iter().enumerate())
+        .filter_map(|(index, kind)| (*kind == "step inverses").then_some(index))
+        .collect();
+    let checks: Vec<usize> = (labelled_script(&vk).1.iter().enumerate())
+        .filter_map(|(index, part)| (part.label == "step inverses").then_some(index))
+        .collect();
+    let schedule = Schedule::new();
+    let steps: Vec<&Op> = (schedule.ops.iter())
+        .filter(|op| matches!(op, Op::Double | Op::Add(_) | Op::PostAdd(_)))
+        .collect();
+    let tangents: Vec<usize> = (0..steps.len()).filter(|&step| matches!(steps[step], Op::Double)).collect();
+    let chord = (0..steps.len()).find(|&step| !matches!(steps[step], Op::Double)).unwrap();
+    for step in [tangents[0], tangents[BITS], chord] {
+        let mut stack = honest.stack.clone();
+        stack[inverses[step]][0] ^= 1;
+        assert_eq!(failing_index(&vk, &stack), Some(checks[step]));
     }
 }
 
@@ -147,20 +350,39 @@ fn claimed_vkx_must_match_input() {
     let (vk, proof, digest) = sp1();
     let claimed = vk_x(&vk, &fr(digest));
     for wrong in [digest + Fr::one(), Fr::zero()] {
-        let witness = prove(&vk, &proof, &fr(wrong), None, Some(claimed));
+        let witness = prove(&vk, &proof, &fr(wrong), None, Some(claimed), None);
         assert!(witness.consistent, "the pairing relations hold for the claim");
+        assert_eq!(run(&vk, &witness.stack).error.as_deref(), Some(VERIFY_FAILS));
+    }
+    // A claim off by one coordinate fails that coordinate's comparison.
+    let residue = honest_residue(&vk, &proof, &digest);
+    let (mut x_off, mut y_off) = (claimed, claimed);
+    x_off.x += Fq::one();
+    y_off.y += Fq::one();
+    for claim in [x_off, y_off] {
+        let witness = prove(&vk, &proof, &fr(digest), Some(residue), Some(claim), None);
         assert_eq!(run(&vk, &witness.stack).error.as_deref(), Some(VERIFY_FAILS));
     }
 }
 
-/// The input must be below `r`: `digest + r` gives the same `vk_x` but fails
-/// the range check.
+/// The input must be below `r`: `input + r` gives the same `vk_x` but fails
+/// the range check, and so does `r`. For the toy input, `input + r` is even
+/// below `p`.
 #[test]
 fn input_must_be_canonical() {
     let (vk, proof, digest) = sp1();
-    let witness = prove(&vk, &proof, &(fr(digest) + r()), None, None);
-    assert!(witness.consistent);
-    assert_eq!(run(&vk, &witness.stack).error.as_deref(), Some(VERIFY_FAILS));
+    let [toy, _] = fixtures::toy();
+    assert!(fr(toy.inputs[0]) + r() < p());
+    for (key, proof, input) in [(&vk, &proof, fr(digest)), (&toy.vk, &toy.proof, fr(toy.inputs[0]))] {
+        let witness = prove(key, proof, &(input + r()), None, None, None);
+        assert!(witness.consistent);
+        assert_eq!(
+            failing_part(key, &witness.stack),
+            Some("public input and comb table")
+        );
+    }
+    let witness = prove(&vk, &proof, &r(), Some(honest_residue(&vk, &proof, &digest)), None, None);
+    assert_eq!(failing_part(&vk, &witness.stack), Some("public input and comb table"));
 }
 
 /// `B` on the twist but outside G2 fails the check on its walk's endpoint,
@@ -179,22 +401,9 @@ fn b_outside_g2_rejects() {
     let doubled = (proof.b + proof.b).into_affine();
     for (b, error) in [(outside, VERIFY_FAILS), (doubled, FINAL_IDENTITY_FAILS)] {
         let bad = Proof { b, ..proof.clone() };
-        let witness = prove(&vk, &bad, &fr(digest), Some(residue), None);
+        let witness = prove(&vk, &bad, &fr(digest), Some(residue), None, None);
         assert_eq!(run(&vk, &witness.stack).error.as_deref(), Some(error));
     }
-}
-
-/// A script for a key with the nonce folded in accepts only that nonce.
-#[test]
-fn folded_input_is_fixed() {
-    let statement = fixtures::sp1();
-    let [digest, nonce] = statement.inputs[..] else {
-        unreachable!()
-    };
-    let other = fold_input(&statement.vk, &(nonce + Fr::one()));
-    let witness = witness(&fold_input(&statement.vk, &nonce), &statement.proof, &digest);
-    assert!(witness.consistent);
-    assert!(!run(&other, &witness.stack).success);
 }
 
 /// The SP1 spend by part: the witness bytes of each kind of item, and the
@@ -206,20 +415,7 @@ fn breakdown() {
     let (vk, proof, digest) = sp1();
     let (script, parts) = labelled_script(&vk);
     let witness = witness(&vk, &proof, &digest);
-    let schedule = Schedule::new();
-
-    let mut kinds = vec!["quotient Q"; schedule.quotient];
-    kinds.extend(["residue class"; 6]);
-    kinds.extend(["proof A, B, C"; 8]);
-    kinds.push("public input");
-    kinds.extend(["claimed vk_x"; 2]);
-    for op in &schedule.ops {
-        match op {
-            Op::Double | Op::Add(_) | Op::PostAdd(_) => kinds.push("step inverses"),
-            Op::GroupEnd => kinds.extend(["group classes"; 6]),
-            _ => {}
-        }
-    }
+    let kinds = item_kinds();
     assert_eq!(kinds.len(), witness.stack.len());
     let mut bytes: Vec<(&str, usize, usize)> = Vec::new();
     for (kind, item) in kinds.iter().zip(&witness.stack) {

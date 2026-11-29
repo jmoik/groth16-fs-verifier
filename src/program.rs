@@ -43,12 +43,17 @@ struct Sop {
     /// Keep the reduction even when the value is used once.
     pinned: bool,
     bias: BigUint,
+    /// The common factor of the coefficients, applied once after the sum.
+    scale: u64,
 }
 
 /// A straight-line program over field elements held as stack items.
 pub(crate) struct Program {
     inputs: usize,
     bounds: Vec<BigUint>,
+    /// Lower bounds: an unreduced sum is at least its bias plus its positive
+    /// terms' floors minus its negative terms' bounds.
+    floors: Vec<BigUint>,
     ops: Vec<Sop>,
 }
 
@@ -71,13 +76,28 @@ pub(crate) fn push_number(out: &mut Vec<u8>, value: &BigUint) {
     }
 }
 
-fn push_index(out: &mut Vec<u8>, value: usize) {
+pub(crate) fn push_index(out: &mut Vec<u8>, value: usize) {
     push_number(out, &BigUint::from(value));
 }
 
 impl Program {
     fn bound(&self, value: V) -> &BigUint {
         &self.bounds[value.0]
+    }
+
+    fn term_floor(&self, term: &Term) -> BigUint {
+        match term {
+            Term::Mul(a, b) => &self.floors[a.0] * &self.floors[b.0],
+            Term::Lin(a) => self.floors[a.0].clone(),
+            Term::MulConst(a, c) => &self.floors[a.0] * c,
+            Term::Const(c) => c.clone(),
+        }
+    }
+
+    /// Declare that input `value` is at least `floor`.
+    pub(crate) fn set_floor(&mut self, value: V, floor: BigUint) {
+        assert!(value.0 < self.inputs);
+        self.floors[value.0] = floor;
     }
 
     fn term_bound(&self, term: &Term) -> BigUint {
@@ -97,6 +117,7 @@ impl Program {
         (
             Self {
                 inputs,
+                floors: vec![BigUint::zero(); bounds.len()],
                 bounds,
                 ops: Vec::new(),
             },
@@ -142,44 +163,79 @@ impl Program {
     pub(crate) fn sop(&mut self, terms: Vec<(i64, Term)>, reduce: bool) -> V {
         assert!(!terms.is_empty(), "empty sum");
         assert!(terms.iter().all(|(coef, _)| *coef != 0));
-        let (bias, bound) = self.bias_and_bound(&terms, reduce);
+        let scale = terms.iter().fold(0u64, |g, (coef, _)| gcd(g, coef.unsigned_abs()));
+        let (bias, bound, floor) = self.bias_and_bound(&terms, scale, reduce);
         let out = V(self.bounds.len());
         self.bounds.push(bound);
+        self.floors.push(floor);
         self.ops.push(Sop {
             out,
             terms,
             reduce,
             pinned: false,
             bias,
+            scale,
         });
         out
     }
 
-    fn bias_and_bound(&self, terms: &[(i64, Term)], reduce: bool) -> (BigUint, BigUint) {
+    fn bias_and_bound(&self, terms: &[(i64, Term)], scale: u64, reduce: bool) -> (BigUint, BigUint, BigUint) {
         let p = modulus();
         let mut positive = BigUint::zero();
         let mut negative = BigUint::zero();
+        let mut floor = BigUint::zero();
         for (coef, term) in terms {
-            let scaled = self.term_bound(term) * BigUint::from(coef.unsigned_abs());
+            let factor = BigUint::from(coef.unsigned_abs() / scale);
+            let scaled = self.term_bound(term) * &factor;
             if *coef > 0 {
                 positive += scaled;
+                floor += self.term_floor(term) * factor;
             } else {
                 negative += scaled;
             }
         }
-        let bias = if negative.is_zero() {
+        let need = if negative > floor { &negative - &floor } else { BigUint::zero() };
+        // The smallest of a few fixed multiples of p that covers the
+        // negative terms, so that sums share their bias constants.
+        let bias = if need.is_zero() {
             BigUint::zero()
         } else {
-            (&negative + &p - 1u32) / &p * &p
+            let top = |bits: u32| (BigUint::from(1u32) << bits) / &p * &p;
+            [p.clone(), &p * 2u32, top(510), top(766)]
+                .into_iter()
+                .find(|bias| *bias >= need)
+                .expect("a bias covers the negative terms")
         };
-        let bound = if reduce { &p - 1u32 } else { &bias + &positive };
-        (bias, bound)
+        let bound = if reduce { &p - 1u32 } else { (&bias + &positive) * scale };
+        let floor = if reduce { BigUint::zero() } else { (&bias + floor - negative) * scale };
+        (bias, bound, floor)
     }
 
     /// The same program with the reduction of every value that is used once,
     /// and is not an output, left to that one use: its consumer sums it
     /// unreduced, which saves a `<p> OP_MOD` for a slightly larger operand.
     fn without_single_use_reductions(&self, outputs: &[V]) -> Program {
+        let mut uses = self.uses();
+        for output in outputs {
+            uses[output.0] = usize::MAX;
+        }
+        let mut program = Program {
+            inputs: self.inputs,
+            bounds: self.bounds[..self.inputs].to_vec(),
+            floors: self.floors[..self.inputs].to_vec(),
+            ops: Vec::with_capacity(self.ops.len()),
+        };
+        for op in &self.ops {
+            let reduce = op.reduce && (op.pinned || uses[op.out.0] != 1);
+            let out = program.sop(op.terms.clone(), reduce);
+            program.ops.last_mut().unwrap().pinned = op.pinned;
+            assert_eq!(out, op.out);
+        }
+        program
+    }
+
+    /// How often each value is used by the program's sums.
+    fn uses(&self) -> Vec<usize> {
         let mut uses = vec![0usize; self.bounds.len()];
         for op in &self.ops {
             for (_, term) in &op.terms {
@@ -193,34 +249,15 @@ impl Program {
                 }
             }
         }
-        for output in outputs {
-            uses[output.0] = usize::MAX;
-        }
-        let mut program = Program {
-            inputs: self.inputs,
-            bounds: self.bounds[..self.inputs].to_vec(),
-            ops: Vec::with_capacity(self.ops.len()),
-        };
-        for op in &self.ops {
-            let reduce = op.reduce && (op.pinned || uses[op.out.0] != 1);
-            let out = program.sop(op.terms.clone(), reduce);
-            program.ops.last_mut().unwrap().pinned = op.pinned;
-            assert_eq!(out, op.out);
-        }
-        program
+        uses
     }
 
     /// Compile the program so that it ends with `outputs`, deepest first, in
-    /// place of its inputs.
+    /// place of its inputs. If no dead value is left, inputs that are also
+    /// outputs stay where they are and only the outputs that are out of order
+    /// are rolled to the top; otherwise the outputs are parked on the altstack
+    /// while everything else is dropped.
     pub(crate) fn compile(&self, outputs: &[V]) -> Vec<u8> {
-        let program = self.without_single_use_reductions(outputs);
-        Compiler::new(&program, outputs).run()
-    }
-
-    /// [`Program::compile`] for a program that leaves no dead value: inputs
-    /// that are also outputs stay where they are, and only the outputs that
-    /// are out of order are rolled to the top.
-    pub(crate) fn compile_in_place(&self, outputs: &[V]) -> Vec<u8> {
         let program = self.without_single_use_reductions(outputs);
         let mut compiler = Compiler::new(&program, outputs);
         for op in &program.ops {
@@ -238,38 +275,27 @@ enum Slot {
 }
 
 struct Compiler<'a> {
-    program: &'a Program,
     outputs: &'a [V],
     uses_left: Vec<usize>,
     stack: Vec<Slot>,
     out: Vec<u8>,
+    /// `(opcode, depth, end)` of the last `<depth> OP_PICK/OP_ROLL` emitted.
+    last: Option<(u8, usize, usize)>,
 }
 
 impl<'a> Compiler<'a> {
     fn new(program: &'a Program, outputs: &'a [V]) -> Self {
-        let mut uses_left = vec![0usize; program.bounds.len()];
-        for op in &program.ops {
-            for (_, term) in &op.terms {
-                match term {
-                    Term::Mul(a, b) => {
-                        uses_left[a.0] += 1;
-                        uses_left[b.0] += 1;
-                    }
-                    Term::Lin(a) | Term::MulConst(a, _) => uses_left[a.0] += 1,
-                    Term::Const(_) => {}
-                }
-            }
-        }
+        let mut uses_left = program.uses();
         for output in outputs {
             // Outputs stay in place until the final arrangement.
             uses_left[output.0] = usize::MAX / 2;
         }
         Self {
-            program,
             outputs,
             uses_left,
             stack: (0..program.inputs).map(|i| Slot::Val(V(i))).collect(),
             out: Vec::new(),
+            last: None,
         }
     }
 
@@ -282,16 +308,34 @@ impl<'a> Compiler<'a> {
         self.stack.len() - 1 - position
     }
 
+    /// `<depth> opcode`, where `3 PICK 3 PICK` becomes `OP_2OVER` and
+    /// `5 ROLL 5 ROLL` becomes `OP_2ROT`.
+    fn indexed(&mut self, opcode: u8, depth: usize) {
+        let pair = match (opcode, depth) {
+            (OP_PICK, 3) => Some(OP_2OVER),
+            (OP_ROLL, 5) => Some(OP_2ROT),
+            _ => None,
+        };
+        if let Some(pair) = pair {
+            if self.last == Some((opcode, depth, self.out.len())) {
+                self.out.truncate(self.out.len() - 2);
+                self.out.push(pair);
+                self.last = None;
+                return;
+            }
+        }
+        push_index(&mut self.out, depth);
+        self.out.push(opcode);
+        self.last = Some((opcode, depth, self.out.len()));
+    }
+
     /// Move the item at `depth` to the top.
     fn move_to_top(&mut self, depth: usize) {
         match depth {
             0 => {}
             1 => self.out.push(OP_SWAP),
             2 => self.out.push(OP_ROT),
-            _ => {
-                push_index(&mut self.out, depth);
-                self.out.push(OP_ROLL);
-            }
+            _ => self.indexed(OP_ROLL, depth),
         }
         let position = self.stack.len() - 1 - depth;
         let slot = self.stack.remove(position);
@@ -311,10 +355,7 @@ impl<'a> Compiler<'a> {
             match depth {
                 0 => self.out.push(OP_DUP),
                 1 => self.out.push(OP_OVER),
-                _ => {
-                    push_index(&mut self.out, depth);
-                    self.out.push(OP_PICK);
-                }
+                _ => self.indexed(OP_PICK, depth),
             }
             self.stack.push(Slot::Tmp);
         }
@@ -377,7 +418,7 @@ impl<'a> Compiler<'a> {
         let mut groups: BTreeMap<(bool, u64), Vec<&Term>> = BTreeMap::new();
         for (coef, term) in &op.terms {
             groups
-                .entry((*coef < 0, coef.unsigned_abs()))
+                .entry((*coef < 0, coef.unsigned_abs() / op.scale))
                 .or_default()
                 .push(term);
         }
@@ -422,19 +463,12 @@ impl<'a> Compiler<'a> {
             }
             have_acc = true;
         }
+        self.scale(op.scale);
         if op.reduce {
             self.push_const(&modulus());
             self.binary(OP_MOD);
         }
         *self.stack.last_mut().unwrap() = Slot::Val(op.out);
-    }
-
-    fn run(mut self) -> Vec<u8> {
-        for op in &self.program.ops {
-            self.sop(op);
-        }
-        self.arrange_outputs();
-        self.out
     }
 
     /// Arrange the outputs without touching the longest prefix of them that
@@ -447,7 +481,7 @@ impl<'a> Compiler<'a> {
                 .iter()
                 .any(|slot| !matches!(slot, Slot::Val(value) if outputs.contains(value)));
         if dead {
-            return self.arrange_outputs();
+            return self.park_outputs();
         }
         let mut kept = 0;
         for slot in &self.stack {
@@ -461,33 +495,10 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn arrange_outputs(&mut self) {
+    /// Park the outputs on the altstack, drop everything else, and bring the
+    /// outputs back.
+    fn park_outputs(&mut self) {
         let outputs = self.outputs;
-        let count = outputs.len();
-        let on_top = self.stack.len() >= count
-            && self.stack[self.stack.len() - count..]
-                .iter()
-                .zip(outputs)
-                .all(|(slot, output)| *slot == Slot::Val(*output));
-        if on_top {
-            let dead = self.stack.len() - count;
-            if dead == 0 {
-                return;
-            }
-            // Roll a few dead items out from under the outputs, or park the
-            // outputs on the altstack and drop everything else.
-            let roll_cost = dead * 2_600;
-            let park_cost = count * 1_046 + dead.div_ceil(2) * 300;
-            if roll_cost <= park_cost {
-                for _ in 0..dead {
-                    let depth = count;
-                    self.move_to_top(depth);
-                    self.out.push(OP_DROP);
-                    self.stack.pop();
-                }
-                return;
-            }
-        }
         for output in outputs.iter().rev() {
             let depth = self.depth(*output);
             self.move_to_top(depth);
@@ -507,6 +518,10 @@ impl<'a> Compiler<'a> {
             self.stack.push(Slot::Val(*output));
         }
     }
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 /// An Fp2 value `(c0, c1)` for `c0 + c1 u`.

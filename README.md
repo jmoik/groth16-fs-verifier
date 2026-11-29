@@ -2,13 +2,13 @@
 
 A proof of concept: one Taproot spend verifies a BN254 Groth16 proof in Bitcoin Script, using the Great Script
 Restoration (GSR) for Tapleaf 0xC2 (BIP 440 varops, BIP 441 restored opcodes, and the reusable-macros draft).
-The spend that verifies an SP1 6.0.1 proof weighs **22,099 WU**, 0.55% of a block. A direct port of a
-conventional verifier weighs 285,655 WU for the same proof; the ten techniques in
-[How the size is reached](#how-the-size-is-reached) close the gap. [NOTES.md](NOTES.md) collects what the work
-taught about proof systems in Script.
+The spend that verifies an SP1 6.0.1 proof weighs **18,333 WU**, 0.46% of a block. A direct port of a
+conventional verifier weighs 285,655 WU for the same proof, with the nonce as a second runtime input
+([Earlier versions](#earlier-versions)). The ten techniques in [How the size is reached](#how-the-size-is-reached)
+close the gap. [NOTES.md](NOTES.md) collects what the work taught about proof systems in Script.
 
-This is research code. GSR is a proposal and is not active. The code has had two independent automated reviews
-(LLM agents), but no human audit. See [Soundness notes](#soundness-notes) for what a deployment would still need.
+This is research code. GSR is a proposal and is not active. The code has had independent automated reviews (LLM
+agents, see [Review](#review)), but no human audit. See [Soundness notes](#soundness-notes) for what a deployment would still need.
 
 ## What the script checks
 
@@ -44,20 +44,20 @@ zero. That leaves the public-values digest as the only runtime input.
 
 | Trick | Assumption it adds | Funded weight without it |
 | --- | --- | ---: |
-| [Random evaluation instead of Fp12 arithmetic](#1-random-evaluation-instead-of-fp12-arithmetic) | SHA256 as a random oracle | 59,896 WU (measured) |
-| [Classes modulo Fp6](#2-classes-modulo-fp6) | none | about 31,000 WU (estimate) |
-| [One batched quotient](#3-one-batched-quotient) | none | about 88,000 WU (estimate) |
-| [Residue witness instead of final exponentiation](#4-residue-witness-instead-of-final-exponentiation) | none | about 42,000 WU (estimate) |
-| [Affine walks with one checked inverse per step](#5-affine-walks-with-one-checked-inverse-per-step) | none | about 32,000 WU (measured on an earlier version) |
-| [`vk_x` by a comb that shares the step inverse](#6-vk_x-by-a-comb-that-shares-the-step-inverse) | none | about 23,800 WU (measured on an earlier version) |
-| [G2 membership from B's walk](#7-g2-membership-from-bs-walk) | none | about 28,000 WU (estimate) |
-| [Lazy reduction](#8-lazy-reduction) | none | 29,508 WU (measured) |
-| [One public input](#9-one-public-input) | none; accepts only nonce 0 | 23,428 WU (measured) |
-| [Macro compression](#10-macro-compression) | the reusable-macros draft | 474,046 WU (measured) |
+| [Random evaluation instead of Fp12 arithmetic](#1-random-evaluation-instead-of-fp12-arithmetic) | SHA256 as a random oracle | 59,896 WU (measured, two inputs) |
+| [Classes modulo Fp6](#2-classes-modulo-fp6) | none | about 28,000 WU (estimate) |
+| [One batched quotient](#3-one-batched-quotient) | none | about 82,000 WU (estimate) |
+| [Residue witness instead of final exponentiation](#4-residue-witness-instead-of-final-exponentiation) | none | about 38,000 WU (estimate) |
+| [Affine walks with one checked inverse per step](#5-affine-walks-with-one-checked-inverse-per-step) | none | about 28,000 WU (estimate) |
+| [`vk_x` by a comb that shares the step inverse](#6-vk_x-by-a-comb-that-shares-the-step-inverse) | none | about 20,000 WU (estimate) |
+| [G2 membership from B's walk](#7-g2-membership-from-bs-walk) | none | about 24,000 WU (estimate) |
+| [Lazy reduction](#8-lazy-reduction) | none | about 24,400 WU (measured) |
+| [One public input](#9-one-public-input) | none; accepts only nonce 0 | about 19,400 WU (estimate) |
+| [Macro compression](#10-macro-compression) | the reusable-macros draft | 341,188 WU (measured) |
 
-"Measured" means a funded spend on Bitcoin Core's interpreter. "Measured on an earlier version" is the step's
-measured gain in the version history, applied to today's weight. Estimates are explained in each section. The
-gains do not simply add up.
+"Measured" means a funded spend of this proof on Bitcoin Core's interpreter, with one runtime input unless the
+row says two. An earlier version of this verifier funds at 23,428 WU with two inputs and 22,099 WU with one.
+Estimates are explained in each section. The gains do not simply add up.
 
 The tricks are not independent. Tricks 2 and 3 only exist within trick 1. With trick 1 removed, the cheapest
 known form is the direct verifier, which keeps tricks 4, 8 and 10 and uses its own forms of 5 to 7.
@@ -73,39 +73,47 @@ All claims are batched with a challenge ρ (trick 3). The script checks the batc
 Every product it computes is then a base-field product. Evaluating a line at z and multiplying it into the
 running values at z and −z takes six.
 
-ρ and z come from a SHA256 chain over the witness, item by item: ρ from everything except the quotient Q, and z
-from everything. The key is not hashed, because the script commits to it.
+ρ and z come from a SHA256 chain over the witness, item by item (h ← SHA256(item ‖ h)): ρ from everything except
+the quotient Q, and z from everything. The step inverses (trick 5) and the claimed `vk_x` (trick 6) are left out, because the hashed
+items fix them modulo p. The key is not hashed, because the script commits to it.
 
-A false claim passes only if ρ or z is a root of a nonzero polynomial. That is at most 35 roots for ρ and about
-170 for z, out of p ≈ 2^254. The probability is about 2^-246 per attempt.
+A false claim passes only if ρ or z is a root of a nonzero polynomial. That is at most 35 roots for ρ and 159 for
+z, out of p ≈ 2^254. The probability is about 2^-246 per attempt.
 
 - **If removed:** compute in Fp12 exactly, which is a direct verifier. The SHA256 random-oracle
-  assumption goes away. The earlier direct verifier (lazy reduction, projective walks, residue witness,
-  comb `vk_x`) funds this proof at 59,896 WU with two inputs. Affine walks would lower that, but this was not
+  assumption goes away. The earlier direct verifier (lazy reduction, projective walks, γ and δ lines as script
+  constants, residue witness, comb `vk_x`) funds this proof at 59,896 WU with two inputs, against 23,428 WU for
+  an earlier version of this verifier with two inputs. Affine walks would lower that, but this was not
   measured.
 
 ### 2. Classes modulo Fp6
 
 A factor in Fp6* does not change the pairing check. The final exponentiation sends it to 1, because
-p⁶ − 1 divides (p¹² − 1)/r. Every class of Fp12*/Fp6* has exactly one representative g(w²) + w, so a boundary
-hint is the six coefficients of g, not twelve.
+p⁶ − 1 divides (p¹² − 1)/r. Every class of Fp12*/Fp6* other than Fp6* itself has exactly one representative
+g(w²) + w, so a boundary hint is the six coefficients of g, not twelve, sent as one 192-byte item that the
+script splits. An honest running value lands in Fp6*
+with negligible probability, and would only stop the spend.
 
 A product A lies in the class of g′ + w exactly when A·(g′ − w) has no odd part modulo P12. So the script only
 needs the odd part, and it gets it by tracking the running product at z and at −z: A(z) − A(−z) = 2·odd(z).
 
-- **If removed:** hint exact Fp12 values. That costs 6 more items per boundary (+210 items), and a quotient for
-  the full identity instead of its odd part (about +78 items). That is about +9,500 bytes, partly offset by
-  dropping the −z product (about −1,000 WU of execution): about 31,000 WU. No assumption changes.
+- **If removed:** hint exact Fp12 values. That costs 6 more coefficients per boundary (+6,720 bytes), and a
+  quotient for the full identity instead of its odd part (about +78 items, +2,600 bytes). That is about +9,300
+  bytes. The spend is then bound by its bytes, so dropping the −z product (about −1,000 WU of execution) does not
+  lower it: about 28,000 WU. No assumption changes.
 
 ### 3. One batched quotient
 
 The 36 group relations E_j share one quotient:
-Σ ρ^(35−j)·(E_j(w) − E_j(−w)) = w·Q(w²)·P12(w). Q has 78 coefficients. The script folds each group into an
-accumulator, `acc ← ρ·acc + E_j(z) − E_j(−z)`, and compares `acc` with z·P12(z)·Q(z²) at the end.
+Σ ρ^(35−j)·(E_j(w) − E_j(−w)) = w·Q(w²)·P12(w). Q has 74 coefficients: in every factor, the terms of the other
+parity than its degree lie at least 9 degrees below the top, so an even-degree relation has an odd part 9 degrees
+shorter. The script folds each group into an accumulator, `acc ← ρ·acc + E_j(z) − E_j(−z)`, and compares `acc`
+with z·P12(z)·Q(z²) at the end.
 
 - **If removed:** each relation needs its own quotient. The cheapest unbatched schedule (computed from the same
-  degree bounds) takes about 2,300 witness items instead of 288, about +66,000 bytes. No assumption changes;
-  ρ's 35/p share of the error disappears.
+  degree bounds) has a group per step: 30 more boundaries and about 1,760 more coefficients, about +64,000
+  bytes. No assumption changes; ρ's 35/p share
+  of the error disappears.
 
 ### 4. Residue witness instead of final exponentiation
 
@@ -115,7 +123,7 @@ of unity in Fp6 (Novakovic and Eagen, ePrint 2024/640). Then f^((p¹² − 1)/r)
 The loop runs on f·c^(−λ). It starts from the class of c^(−1) and multiplies by c^(−d) at every nonzero
 digit d, so the squarings build c^(−(6x+2)) alongside f. The tail multiplies by the classes of c^(−p), c^(p²),
 c^(−p³) and of e(α, β)'s Miller value. The Frobenius classes are derived from c's six coefficients with fixed
-constants. s lies in Fp6, so it drops out with trick 2.
+constants; the class of c^(p³) is that of c^(p²) mapped once more, since the p² constants lie in Fp. s lies in Fp6, so it drops out with trick 2.
 
 - **If removed:** compute the final exponentiation. Its hard part is about 190 Fp12 squarings with exact
   intermediate values, so about 50 more groups of exact hints. Roughly +20,000 WU (estimate). No assumption
@@ -124,39 +132,50 @@ constants. s lies in Fp6, so it drops out with trick 2.
 ### 5. Affine walks with one checked inverse per step
 
 The three G2 walks (γ at `vk_x`, δ at C, B at −A) are affine. Each step needs one Fp2 inverse per walk. The
-spender supplies one number h = 1/(n₀n₁n₂n₃): the product of the three walks' denominator norms and the comb
-round's denominator (trick 6). The script checks h·n₀n₁n₂n₃ = 1 and derives each inverse with a few products.
-A wrong hint or a zero denominator fails.
+spender supplies one number h per step: h = 1/(n₀n₁n₂n₃), the three walks' denominator norms and the comb
+round's denominator (trick 6), in the 51 steps with a comb round; h = 1/(n₀n₁n₂) in the 23 chord steps; and
+h = (3/2)/(n₀n₁n₂) in the other 14 tangent steps, so that the derived inverses carry the tangent slope's
+constant 3/2 (a comb step multiplies h by it). The script checks h·n₀n₁n₂n₃ = 1, h·n₀n₁n₂ = 1 or h·n₀n₁n₂ = 3/2
+and derives each inverse with a few products. A wrong hint or a zero denominator fails.
 
-The γ and δ walks run in the script instead of being precomputed. Precomputing them would cost about 23,000
+The walks' read-only items (P's coordinates at z and Q) stay in place: each step's program reads them at fixed
+depths, and only the current points move. Q is stored with its x-coordinate negated, so a chord's x_T − x_Q is a
+sum. The γ and δ walks run in the script instead of being precomputed. Precomputing them would cost about 23,000
 committed bytes of line constants (176 lines × 4 × 33 B) to save about 8,000 WU of execution (estimate).
 
 - **If removed:** projective walks. In the version history this step took the spend from 36,010 to 25,974 WU
-  (toy proof, two inputs): about +10,000 WU. No assumption changes.
+  (toy proof, two inputs, before the macro inlining of trick 10): about +10,000 WU (estimate). No assumption
+  changes.
 
 ### 6. `vk_x` by a comb that shares the step inverse
 
-The 254-bit input is split into three 88-bit rows. One column of the rows selects one of eight table entries
-(subset sums of IC1, 2^88·IC1, 2^176·IC1). That gives 88 affine rounds T ← 2T + E, computed as (T + E) + T with
-one inversion. There is one round per walk step, so each round's denominator rides on the step's hinted
-inverse. The table index is computed in the script from one packed number: mask, then reduce modulo 2^89 − 2.
+The 254-bit input is split into five 51-bit rows. One column of the rows selects one of 32 table entries: a
+subset sum of the bases 2^(51i)·IC1 plus an offset H = −(sum of the bases)/2. With that offset, entry 31 − d is
+the negative of entry d, so only 16 entries are stored and a round negates y for the upper half. That gives 51
+affine rounds T ← 2T + E, computed as (T + E) + T with one inversion. They run in the first 51 tangent steps, so
+each round's denominator rides on the step's hinted inverse. The table index is computed in the script from one
+packed number: mask, then reduce modulo 2^52 − 2. Five rows balance the table's committed bytes against the
+rounds' execution: four and six rows fund at 18,714 and 19,077 WU (measured).
 
-The comb starts at a fixed point S = [s]·G, with s the bytes of a fixed string. Every entry carries the offset
-H = (IC0 − 2^88·S)/(2^88 − 1), so the last round lands exactly on `vk_x`. The spender claims `vk_x` up front,
-because the γ lines need it from the first step. The script compares the claim with the comb's result at the
-end.
+The comb starts at S with 2^51·S + (2^51 − 1)·H = IC0, so the last round lands exactly on `vk_x`. The spender
+claims `vk_x` up front, because the γ lines need it from the first step. The script compares the claim with the
+comb's result at the end.
 
 - **If removed:** the earlier comb (complete projective formulas, its own rounds). In the version history this
-  step took the spend from 25,171 to 23,427 WU (toy proof, two inputs): about +1,700 WU. No assumption changes.
-  The affine rounds have exceptional cases. Hitting one needs a known relation between S and the IC points (a
-  discrete logarithm), and the spend would fail closed, not open.
+  step took the spend from 25,171 to 23,427 WU (toy proof, two inputs; the affine comb then had 127 rounds over
+  a 16-entry table, 39 of them before the loop with hints of their own): about +1,700 WU (estimate). No assumption changes.
+  The affine rounds have exceptional cases. Every point of the comb is a combination of IC0 and IC1 with a
+  nonzero IC0 part, and every entry a multiple of IC1, so hitting one needs a known relation between IC0 and IC1
+  (a discrete logarithm), and the spend would fail closed, not open.
 
 ### 7. G2 membership from B's walk
 
-The Miller loop walks B to [6x + 2]B + ψ(B) − ψ²(B). The script checks that this endpoint equals −ψ³(B), which
-enforces φ(B) = O with φ = [6x + 2] + ψ − ψ² + ψ³. On E'(Fp2), ψ² = tψ − p, so φ = a + bψ with
-a = 6x + 2 + p − tp and b = 1 − t + t² − p. deg φ is a multiple of r and prime to the cofactor 2p − r, and r does
-not divide 2p − r. So only points of G2 pass. The check costs a few products.
+The Miller loop walks B to [6x + 2]B + ψ(B) − ψ²(B). The script checks that this endpoint has the x-coordinate
+of ψ³(B). Then it is either −ψ³(B), which enforces φ(B) = O with φ = [6x + 2] + ψ − ψ² + ψ³, or ψ³(B), which
+enforces φ′(B) = O with φ′ = [6x + 2] + ψ − ψ² − ψ³. On E'(Fp2), ψ² = tψ − p, so φ = a + bψ with
+a = 6x + 2 + p − tp and b = 1 − t + t² − p, and deg(a + bψ) = a² + tab + pb². deg φ is a multiple of r and prime
+to the cofactor 2p − r, and r does not divide 2p − r, so φ(B) = O only for B in G2. deg φ′ is prime to
+#E'(Fp2) = r(2p − r), so φ′(B) = O only for B = O, which is not affine. The check costs a few products.
 
 - **If removed:** B must still be checked. A separate test ψ(B) = [6x²]B needs about 127 more affine steps on
   one point: roughly +6,000 WU (estimate). No assumption changes.
@@ -165,93 +184,110 @@ not divide 2p − r. So only points of G2 pass. The check costs a few products.
 
 Script numbers are arbitrary-precision integers, so each sum of products (for example a whole Fp2 product or a
 line coefficient) is formed unreduced and reduced once with `<p> OP_MOD`. A value used once is passed on
-unreduced. Script numbers are unsigned and `OP_SUB` fails on underflow, so a sum with negative terms starts
-from a multiple of p at least as large as everything it subtracts. Values are moved, not copied, on their last
-use. The compiler is `src/program.rs`.
+unreduced. Script numbers are unsigned and `OP_SUB` fails on underflow, so the compiler tracks a lower and an
+upper bound for every value. A sum whose positive terms are at least its negative terms needs nothing more.
+Otherwise it starts from a multiple of p: the smallest that suffices of p, 2p and the largest multiples below
+2^510 and 2^766, so the script needs only four such constants. Some values carry such a multiple so that their
+consumers need none: each walk's yP, z³, the stored comb entries and the imaginary limb of each line's
+constant c0. A value below its declared lower bound can only make an `OP_SUB` fail. A factor common to all coefficients
+is applied once, after the sum. Values are moved, not copied, on their last use. The compiler is
+`src/program.rs`.
 
-- **If removed:** reducing every product and every sum funds at 29,508 WU (measured). No assumption changes.
+- **If removed:** reducing every product and every sum funds at about 24,400 WU (measured; this variant is not in
+  the repository, and independent implementations of the description differ by about 10 WU). That is `src/program.rs`
+  with `<p> OP_MOD` after every `OP_MUL` by a value or a constant, every sum of two or more terms reduced even
+  when used once, and no lower bounds, so every subtraction takes a bias sized for reduced values. A copy and a
+  sum of one product are not reduced again. No assumption changes.
 
 ### 9. One public input
 
 SP1 6.0.1's Groth16 wrapper has five public inputs: program key, public-values digest, exit code, vk root and
 proof nonce. Three are constants of the deployment and are folded into `IC0`. This proof's nonce is zero, so
-its term vanishes, and the script takes the digest alone. With one input, the comb needs exactly as many rounds
-as the loop has walk steps, and its table is half the size.
+its term vanishes, and the script takes the digest alone. A second input would need rows of its own in the comb
+(trick 6).
 
-- **If removed:** keep the nonce as a second runtime input: 23,428 WU (measured). Folding changes no
-  assumption. It narrows what is accepted to proofs with nonce 0.
+- **If removed:** keep the nonce as a second runtime input. Its rows need at least a second 16-entry table,
+  about 1,100 committed bytes, and the spend is balanced, so it grows by at least that: about 19,400 WU or more
+  (estimate). Folding changes no assumption.
+  It narrows what is accepted to proofs with nonce 0.
 
 ### 10. Macro compression
 
-The inline script is 460,791 bytes. Tapleaf 0xC2's `OP_MACRO`/`OP_CALLMACRO` (reusable-macros draft) let the
-committed script declare repeated sequences once. Unrolling them costs 300 varops per substituted instruction.
+The inline script is 328,113 bytes. Tapleaf 0xC2's `OP_MACRO`/`OP_CALLMACRO` (reusable-macros draft) let the
+committed script declare repeated sequences once. Unrolling costs 300 varops per substituted instruction and
+per macro reference, plus writing the unrolled script.
 `gsr compress` minimizes the committed bytes. `tools/gsr_inline.py` then inlines declarations while that lowers
-the funded weight, so bytes and varops meet: committed 8,831 bytes. `gsr unroll` reproduces the inline script
+the funded weight, so bytes and varops meet: committed 5,260 bytes. `gsr unroll` reproduces the inline script
 byte for byte.
 
-- **If removed:** commit the inline script: 474,046 WU (measured), above the 400,000 WU limit for standard
-  transactions. No cryptographic assumption is involved, but the verifier depends on the macros draft.
+- **If removed:** commit the inline script: 341,188 WU (measured), 19 times the weight and close to the
+  400,000 WU limit for standard transactions. No cryptographic assumption is involved, but the verifier depends
+  on the macros draft.
 
 ## Where the bytes go
 
-A spend is funded when its varops fit in weight × 10,000 − 500,000. This spend needs 220,487,629 varops:
-189,108,985 to execute and 31,378,644 to unroll macros. Its bytes alone weigh 22,082 WU, so a 16-byte padding
-item brings it to 22,099 WU. Bytes and varops are balanced: saving either alone gains little.
+A spend is funded when its varops fit in weight × 10,000 − 500,000. This spend needs 182,811,851 varops:
+156,499,811 to execute (300 of them to drop the padding item) and 26,312,040 to unroll macros. That needs
+18,332 WU; the bytes weigh 18,332 WU without the padding item, so the padding item is empty and its length byte
+brings the spend to 18,333 WU. Bytes and varops are balanced: saving either alone gains almost nothing.
 
 | Part of the transaction | WU |
 | --- | ---: |
 | Transaction without witness (one input, one 34-byte output script) | 376 |
-| Committed script (8,831 bytes, with length prefix) | 8,834 |
-| Verifier witness (393 items, with length prefixes) | 12,833 |
-| Padding item | 17 |
-| Control block (33 bytes), item count, segwit marker | 39 |
-| **Total** | **22,099** |
+| Committed script (5,260 bytes, with length prefix) | 5,263 |
+| Verifier witness (214 items, with length prefixes) | 12,656 |
+| Padding item (empty) | 1 |
+| Control block (33 bytes), item count, segwit marker | 37 |
+| **Total** | **18,333** |
 
-The script by part. Committed bytes are `gsr attribute`'s split of the 8,831 committed bytes. Execution varops
+The script by part. Committed bytes are `gsr attribute`'s split of the 5,260 committed bytes, rounded to whole
+bytes so that they add up to the total (largest remainders round up). Execution varops
 are measured by running the script up to the end of each part.
 
 | Part | Runs | Inline bytes | Committed bytes | Execution varops |
 | --- | ---: | ---: | ---: | ---: |
-| Transcript (SHA256 chain over the 393 items) | 1 | 1,968 | 109 | 4,089,500 |
-| Challenges ρ, z, Q(z²) | 1 | 3,050 | 101 | 1,267,902 |
-| Public input range check, comb table | 1 | 676 | 676 | 54,854 |
-| Curve checks | 1 | 767 | 486 | 246,441 |
-| Setup (powers of z, residue tail, walk blocks) | 1 | 4,996 | 2,115 | 1,532,944 |
-| Tangent steps (3 walks) | 65 | 233,415 | 1,331 | 94,515,525 |
-| Chord steps (3 walks) | 23 | 80,496 | 1,228 | 32,960,307 |
-| Step inverses | 88 | 47,238 | 389 | 21,644,440 |
-| `vk_x` comb rounds | 88 | 66,775 | 726 | 23,554,968 |
-| Squarings of the running product | 65 | 4,810 | 414 | 1,760,200 |
-| Residue factors | 21 | 1,638 | 336 | 632,604 |
-| Group boundaries | 35 | 10,325 | 211 | 5,634,489 |
-| ψ of the walk bases | 2 | 3,630 | 340 | 953,934 |
+| Transcript (SHA256 chain over 124 of the 214 items) | 1 | 679 | 116 | 1,583,183 |
+| Challenges ρ, z, Q(z²) | 1 | 1,748 | 83 | 1,046,554 |
+| Public input range check, comb table | 1 | 1,225 | 1,225 | 98,072 |
+| Curve checks | 1 | 817 | 254 | 277,003 |
+| Setup (powers of z, residue tail, walk items) | 1 | 5,072 | 1,538 | 1,597,955 |
+| Tangent steps (3 walks) | 65 | 175,500 | 655 | 81,674,970 |
+| Chord steps (3 walks) | 23 | 55,794 | 353 | 28,323,576 |
+| Step inverses | 88 | 39,748 | 276 | 19,744,773 |
+| `vk_x` comb rounds | 51 | 27,064 | 151 | 12,871,947 |
+| Squarings of the running product | 65 | 4,810 | 49 | 1,760,200 |
+| Residue factors | 21 | 1,638 | 2 | 632,604 |
+| Group boundaries | 35 | 9,800 | 120 | 5,854,324 |
+| ψ of the walk bases | 2 | 3,560 | 284 | 845,420 |
 | Tail factors | 1 | 78 | 16 | 30,124 |
-| Final checks | 1 | 928 | 353 | 230,753 |
-| `OP_DROP` of the padding item | 1 | 1 | 1 | |
-| **Total** | | **460,791** | **8,831** | **189,108,985** |
+| Final checks | 1 | 579 | 137 | 158,806 |
+| `OP_DROP` of the padding item | 1 | 1 | 1 | 300 |
+| **Total** | | **328,113** | **5,260** | **156,499,811** |
 
 The witness:
 
 | Item | Count | Bytes |
 | --- | ---: | ---: |
-| Group classes g (6 per boundary) | 210 | 6,926 |
+| Group classes g (one item of six per boundary) | 35 | 6,755 |
 | Step inverses h | 88 | 2,901 |
-| Quotient Q | 78 | 2,445 |
+| Quotient Q | 74 | 2,439 |
 | Residue witness's class | 6 | 198 |
 | Proof A, B, C | 8 | 264 |
 | Claimed `vk_x` | 2 | 66 |
 | Public input | 1 | 33 |
-| **Total** | **393** | **12,833** |
+| **Total** | **214** | **12,656** |
 
 ## Soundness notes
 
-- **Fiat–Shamir.** Every witness item enters the transcript as its own SHA256 step, so item boundaries are
-  unambiguous. ρ is taken before Q, and z after Q.
+- **Fiat–Shamir.** Every hashed witness item enters the transcript as its own SHA256 step, so item boundaries
+  are unambiguous. ρ is taken before Q, and z after Q. The step inverses and the claimed `vk_x` are not hashed:
+  the check of h against the denominator norms fixes each h modulo p from hashed items, and the comparison with
+  the comb fixes `vk_x`. Any other choice of them computes the same values modulo p, or fails.
 - **Hinted inverses are checked, not trusted.** h·(product) = 1 modulo p proves that every denominator is
   nonzero and fixes every derived inverse.
 - **Hints need not be canonical.** All arithmetic is exact over the integers and reduced modulo p before any
   comparison, and `OP_SUB` fails on underflow. An oversized hint either computes the same values modulo p or
-  fails. The public input is range-checked below r.
+  fails; a class item is split into six 32-byte numbers. The public input is range-checked below r.
 - **P12 is irreducible** (ξ = 9 + u is neither a square nor a cube in Fp2), so no class, line or tail factor
   is zero.
 - **Completeness.** The affine formulas have no branch for exceptional cases, so such a spend fails. Walks of
@@ -266,11 +302,56 @@ The witness:
 - **Tests** (`src/tests/mod.rs`, all on Bitcoin Core's interpreter):
   - The SP1 proof and two arkworks proofs are accepted, the latter by one byte-identical script.
   - Flipping any one witness item is rejected.
-  - False statements fail the final identity.
+  - False statements fail the final identity: other inputs, and the proof under a key with another nonce
+    folded in.
+  - A false statement whose last boundary class is chosen so that the last two relations cancel without the
+    weights ρ^j fails the final identity.
+  - A, B or C off its curve fails the curve checks, including B off the twist in one limb only.
+  - The script's ρ and z equal the transcript as specified here.
+  - A wrong step inverse fails its check.
+  - A claimed `vk_x` off in either coordinate fails.
   - A claimed `vk_x` that does not match the input fails, even though every pairing relation holds for it.
-  - The input plus r fails the range check.
+  - The input plus r, and r itself, fail the range check.
   - B outside G2 fails the endpoint check, and B in G2 but wrong fails the final identity.
-  - A key with another folded nonce rejects the proof.
+
+## Review
+
+Each version goes to two independent automated reviewers (LLM agents) that get the code and no conclusions. One
+checks correctness: that the script enforces what this README claims, that every rejection fails at the check it
+is meant to hit, that the measurements are right, and that comparisons use equal shapes. The other looks for fewer
+bytes, opcodes and lines. Confirmed findings are fixed and the review repeats until both come back clean. These
+findings were declined:
+
+- **Cancelling `OP_SWAP OP_SWAP` in the compiler** (+2 WU, measured on an earlier version): within measurement
+  noise.
+- **Four comb rows instead of five** (18,714 against 18,333 WU, measured): five weigh less.
+- **No padding item** (−1 WU for this spend, estimate; 0 WU in the previous version, where the varops bound):
+  the leading `OP_DROP` and an empty item let the same pipeline fund any key, whichever side binds.
+- **A test that drops one limb of the G2 endpoint check**: it needs a point outside G2 whose endpoint matches
+  in one limb, which nobody can construct.
+- **A line evaluated without its constant c0** (−48 WU, measured on an earlier version): the line then needs an unreduced degree-15
+  form, which grows Q from 74 to 110 coefficients and raises the root bound for z.
+- **Trimming NOTES.md**: it repeats some README numbers, but it is the write-up of what the work taught.
+- **Q's coefficients in items of six** (−30 to −60 WU, estimate): not tried; splitting code in the transcript
+  for a gain a few times the measurement noise.
+- **The residue class, proof and input as one hashed item instead of 15** (−14 bytes, estimate): within noise.
+- **Sharing a chord's x-differences between its inverse and pair programs** (about −30 to −50 WU, estimate): not
+  tried; it ties the two programs' stack layouts together.
+- **Other quotient schedules** (32 boundaries and 97 coefficients: 18,397 against 18,333 WU, measured): they weigh
+  more, and schedules with fewer groups raise the root bound for z.
+- **Squaring the running products inside the first tangent step** (−21 WU, measured in review) and **reducing x²
+  in the A and C curve checks to drop the 2^766 bias** (−20 WU, measured in review): within noise.
+- **Scaling each line by 1/yP with one more hint** (−6 WU, measured in review): about 60 changed lines.
+- **The comb's column mask as a constant, and a better output order for ψ** (about −9 and −10 to −17 WU,
+  estimates): within noise.
+- **A stack scheduler in the compiler**: `OP_PICK`, `OP_ROLL` and their index pushes are about a quarter of the
+  execution varops, but only a different scheduler in `src/program.rs` would recover part of that; not tried.
+- **Dropping `Witness::consistent`** (about 11 lines): the tests use it to show that a false statement's
+  witness is inconsistent before the script rejects it.
+- **Setup outputs computed in their final order** (at most 150 inline bytes and 16 WU, once, estimate): not
+  tried.
+- **Earlier versions re-measured in today's shape**: their code is not in this repository. Each comparison
+  states its shape instead.
 
 ## Code
 
@@ -306,21 +387,37 @@ tools/measure.sh out                                            # funded weight,
 cargo test --release breakdown -- --ignored --nocapture         # witness bytes and varops by part
 ```
 
-`tools/measure.sh` prints the funding report: funded weight, the exact budget accepted, and one byte less
-rejected. It also runs `gsr check` and checks that the committed script unrolls to the inline one. It writes
+`tools/measure.sh` prints the funding report: funded weight, the exact budget accepted and, when the padding
+item is not empty, one byte less rejected. It also runs `gsr check` and checks that the committed script unrolls to the inline one. It writes
 the attribution to `out/attribute.json`. The weight assumes one input, one output with a 34-byte script and a
 33-byte control block.
 
 ## Earlier versions
 
-| Verifier | Funded weight (SP1) |
-| --- | ---: |
-| Direct port of a conventional verifier | 285,655 WU |
-| Direct, optimized (lazy reduction, comb `vk_x`, residue witness) | 59,896 WU |
-| Random evaluation, two public inputs | 23,428 WU |
-| **Random evaluation, one public input** | **22,099 WU** |
+| Verifier | Runtime inputs | Funded weight (SP1) |
+| --- | ---: | ---: |
+| Direct port of a conventional verifier | 2 | 285,655 WU |
+| Direct, optimized (lazy reduction, comb `vk_x`, residue witness) | 2 | 59,896 WU |
+| Random evaluation | 2 | 23,428 WU |
+| Random evaluation | 1 | 22,099 WU |
+| **Random evaluation, after review** | **1** | **18,333 WU** |
 
-The earlier versions were measured the same way but are not part of this repository.
+All fund the same proof the same way (same envelope, same Core revision); 22,099 WU is commit `abf8891` of this
+repository. Beyond the inputs, the direct verifiers differ in four ways:
+
+- The direct verifiers precompute the γ and δ lines instead of walking γ and δ: the port carries them in a
+  34,176-byte hash-committed witness item, the optimized one as 23,232 bytes of script constants.
+- The direct port computes `vk_x` from a witnessed GLV trace, whose cost depends on the input's value: it funds
+  the toy proof at 260,100 WU. The optimized direct verifier uses a projective comb without shared inverses.
+- The direct verifiers test G2 membership with a separate subgroup check instead of reading it off B's walk.
+- The direct port encodes its macros with an earlier selection instead of `gsr compress`.
+
+The code of the direct verifiers is not part of this repository. The earlier random-evaluation versions hash
+every witness item, the step inverses and `vk_x` included; they use a quotient of 78 coefficients and an older
+comb (with one input, three 88-bit rows over an 8-entry table; with two, 127 rounds over a 16-entry table, 39 of
+them before the loop with hints of their own).
 
 Branch `field-register` verifies the same proof without Fiat–Shamir in 14,604 WU, using draft field-register
-opcodes that go beyond GSR.
+opcodes that go beyond GSR, measured with `bitcoin-util` from `de567461d0` plus the draft's commits (a local
+branch). Their charges in that draft are placeholders. From loop step 48 on, it replaces the
+γ and δ walks by line constants (6,744 bytes).

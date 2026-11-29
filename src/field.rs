@@ -2,7 +2,6 @@
 //! script works with.
 
 use ark_bn254::{Fq, Fq2, Fr, G1Affine, G2Affine};
-use ark_ec::short_weierstrass::SWCurveConfig;
 use ark_ec::AffineRepr;
 use ark_ff::{Field, PrimeField};
 use num_bigint::BigUint;
@@ -66,11 +65,6 @@ pub fn item(value: &BigUint) -> Vec<u8> {
     }
 }
 
-pub fn sub_mod(a: &BigUint, b: &BigUint) -> BigUint {
-    let p = p();
-    ((a % &p) + &p - (b % &p)) % &p
-}
-
 pub fn invert(value: &BigUint) -> BigUint {
     let p = p();
     value.modpow(&(&p - 2u32), &p)
@@ -83,11 +77,6 @@ fn xi() -> Fq2 {
 
 fn xi_pow(exponent: &BigUint) -> [BigUint; 2] {
     fq2(xi().pow(exponent.to_u64_digits()))
-}
-
-/// The twist's curve constant `b' = 3 / xi`.
-pub fn twist_b() -> [BigUint; 2] {
-    fq2(ark_bn254::g2::Config::COEFF_B)
 }
 
 /// `psi(x, y) = (conj(x) cx, conj(y) cy)`: `[cx, cy] = [xi^((p-1)/3), xi^((p-1)/2)]`.
@@ -108,15 +97,6 @@ pub fn frobenius_class_constant(n: u32, k: usize) -> [BigUint; 2] {
         step * BigUint::from(2 * k - 1) % &order
     };
     xi_pow(&exponent)
-}
-
-/// `(a0 + a1 u)(b0 + b1 u)` with `u^2 = -1`.
-pub fn fp2_mul(a: &[BigUint; 2], b: &[BigUint; 2]) -> [BigUint; 2] {
-    let p = p();
-    [
-        sub_mod(&(&a[0] * &b[0]), &(&a[1] * &b[1])),
-        (&a[0] * &b[1] + &a[1] * &b[0]) % &p,
-    ]
 }
 
 #[cfg(test)]

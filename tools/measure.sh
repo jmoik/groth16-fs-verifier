@@ -20,7 +20,7 @@ r = json.load(open(sys.argv[1])); print(r["weight_without_padding"], r["varops"]
 python3 -I tools/gsr_inline.py "$out/sp1-compressed.hex" "$out/sp1-committed.hex" \
   --weight "$weight" --varops "$varops" > /dev/null
 python3 -I tools/gsr_fund_check.py "$BITCOIN_UTIL" "$out/sp1-request.json" "$out/sp1-committed.hex" \
-  --tamper | tee "$out/funding.json"
+  | tee "$out/funding.json"
 "$gsr" check "$out/sp1-committed.hex"
 cmp <("$gsr" unroll "$out/sp1-committed.hex" | tr -d '\n') <(tr -d '\n' < "$out/sp1.hex") \
   && echo "the committed script unrolls to the exported one"

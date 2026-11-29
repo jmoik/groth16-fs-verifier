@@ -3,17 +3,19 @@
 use ark_bn254::{Bn254, Fq12, Fr, G1Affine};
 use ark_ec::pairing::Pairing;
 use ark_ec::{AffineRepr, CurveGroup};
+use ark_ff::Field;
 use ark_groth16::{Proof, VerifyingKey};
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 use sha2::{Digest, Sha256};
 
-use crate::field::{self, fr, g1, g2, invert, item, p, sub_mod};
+use crate::field::{fr, g1, g2, invert, item, p};
 use crate::poly::{self, Poly};
 use crate::residue::residue_witness;
+use crate::program::{Program, V};
 use crate::script::{
-    tangent_scale, Fragments, Key, Op, PairProgram, PsiProgram, Schedule, BITS, BLOCK, PAIR_BLOCK,
-    PAIR_INPUTS, ROWS,
+    comb_first_program, comb_second_program, inverse_program, Fragments, Key, Op, PairProgram, PsiProgram,
+    tangent_scale, Schedule, BITS, BLOCK, COMB_ITEMS, FIXED, PAIR_INPUTS, PAIR_T, ROWS, T_REGION,
 };
 
 /// `IC0 + input IC1`.
@@ -36,11 +38,13 @@ pub struct Witness {
     pub stack: Vec<Vec<u8>>,
     /// Whether every group relation and the batched identity hold exactly.
     pub consistent: bool,
+    /// The group relations, each of which must lie in Fp6 modulo `P12`.
+    pub relations: Vec<Poly>,
 }
 
 /// The witness that spends [`crate::verifier_script`] for `proof` and `input`.
 pub fn witness(vk: &VerifyingKey<Bn254>, proof: &Proof<Bn254>, input: &Fr) -> Witness {
-    prove(vk, proof, &fr(*input), None, None)
+    prove(vk, proof, &fr(*input), None, None, None)
 }
 
 /// One of the three Miller-loop pairs: `P = (x, y)` in G1 and the walk of `Q`
@@ -53,24 +57,11 @@ struct Pair {
 }
 
 impl Pair {
-    fn new([x, y]: [BigUint; 2], q: [BigUint; 4]) -> Self {
-        Self {
-            x,
-            y,
-            t: q.clone(),
-            q,
-        }
-    }
-
-    /// This pair's entry in the step's batched inverse: `|yT|^2` for a
-    /// tangent, `|xT - xQ|^2` for a chord.
-    fn norm(&self, chord: bool) -> BigUint {
-        let (d0, d1) = if chord {
-            (sub_mod(&self.t[0], &self.q[0]), sub_mod(&self.t[1], &self.q[1]))
-        } else {
-            (self.t[2].clone(), self.t[3].clone())
-        };
-        (&d0 * &d0 + &d1 * &d1) % p()
+    /// The script stores `Q` with its x-coordinate negated.
+    fn new([x, y]: [BigUint; 2], t: [BigUint; 4]) -> Self {
+        let p = p();
+        let q = [(&p - &t[0]) % &p, (&p - &t[1]) % &p, t[2].clone(), t[3].clone()];
+        Self { x, y, q, t }
     }
 
     /// Run a step fragment on this pair with its inverse: the line as a
@@ -78,9 +69,11 @@ impl Pair {
     fn step(&mut self, fragment: &PairProgram, inverse: &BigUint) -> Poly {
         let p = p();
         let mut inputs = vec![BigUint::zero(); PAIR_INPUTS];
-        inputs[PAIR_BLOCK + 3..PAIR_BLOCK + 7].clone_from_slice(&self.q);
-        inputs[PAIR_BLOCK + 7..PAIR_BLOCK + 11].clone_from_slice(&self.t);
-        inputs[PAIR_BLOCK + 11] = inverse.clone();
+        for (input, q) in fragment.q.iter().zip(&self.q) {
+            inputs[input.0] = q.clone();
+        }
+        inputs[PAIR_T..PAIR_T + 4].clone_from_slice(&self.t);
+        inputs[fragment.inv.0] = inverse.clone();
         let values = fragment.program.eval(&inputs);
         let c: Vec<&BigUint> = fragment.line.iter().map(|value| &values[value.0]).collect();
         let negated = [(&p - c[0]) % &p, (&p - c[1]) % &p];
@@ -91,15 +84,28 @@ impl Pair {
         line
     }
 
-    fn psi(&mut self, fragment: &PsiProgram) {
-        let mut inputs = vec![BigUint::zero(); 2 + BLOCK];
-        inputs[5..9].clone_from_slice(&self.q);
-        let values = fragment.program.eval(&inputs);
-        self.q = std::array::from_fn(|i| values[fragment.image[i].0].clone());
+}
+
+/// `Q <- psi(Q)` for every pair.
+fn psi(pairs: &mut [Pair], fragment: &PsiProgram) {
+    let mut inputs = vec![BigUint::zero(); 3 * BLOCK + 2];
+    for (k, pair) in pairs.iter().enumerate() {
+        inputs[k * FIXED + 3..k * FIXED + 7].clone_from_slice(&pair.q);
+    }
+    let values = fragment.program.eval(&inputs);
+    for (pair, image) in pairs.iter_mut().zip(&fragment.image) {
+        pair.q = std::array::from_fn(|i| values[image[i].0].clone());
     }
 }
 
-/// The spender's side of the comb: the accumulator `T` and the next column.
+/// Run `program` on `inputs` and return its outputs.
+fn run((program, outputs): &(Program, Vec<V>), inputs: &[BigUint]) -> Vec<BigUint> {
+    let values = program.eval(inputs);
+    outputs.iter().map(|output| values[output.0].clone()).collect()
+}
+
+/// The spender's side of the comb: the accumulator `T`, the next column, and
+/// the script's two halves of a round.
 struct Comb {
     x: BigUint,
     y: BigUint,
@@ -107,6 +113,8 @@ struct Comb {
     rows: Vec<BigUint>,
     column: usize,
     table: Vec<[BigUint; 2]>,
+    first: (Program, Vec<V>),
+    second: (Program, Vec<V>),
 }
 
 impl Comb {
@@ -118,76 +126,96 @@ impl Comb {
             rows: (0..ROWS).map(|row| (input >> (row * BITS)) & &low).collect(),
             column: BITS,
             table: key.table.clone(),
+            first: comb_first_program(),
+            second: comb_second_program(),
         }
     }
 
-    /// `ex, n1, d1, d2, D` of the next round (see `comb_first_program`).
-    fn first(&self) -> [BigUint; 5] {
-        let p = p();
+    /// The next round's items `x, y, ex, n1, d1, d2, D, d1 D` (see
+    /// `comb_first_program`); `d1 D` is its denominator.
+    fn first(&self) -> Vec<BigUint> {
         let index = (0..ROWS)
             .filter(|row| self.rows[*row].bit(self.column as u64 - 1))
             .fold(0, |acc, row| acc | 1 << row);
-        let [ex, ey] = &self.table[index];
-        let n1 = sub_mod(ey, &self.y);
-        let d1 = sub_mod(ex, &self.x);
-        let d2 = &d1 * &d1 % &p;
-        let d = sub_mod(&(&n1 * &n1 % &p), &((&self.x * 2u32 + ex) * &d2 % &p));
-        [ex.clone(), n1, d1, d2, d]
-    }
-
-    /// The next round's denominator `d1 D`.
-    fn denominator(&self) -> BigUint {
-        let [_, _, d1, _, d] = self.first();
-        d1 * d % p()
+        // Entries past the table are the negatives of its entries.
+        let entries = self.table.len();
+        let negate = index >= entries;
+        let index = if negate { 2 * entries - 1 - index } else { index };
+        let [ex, mut ey] = self.table[index].clone();
+        if negate {
+            ey = p() - ey;
+        }
+        run(&self.first, &[self.x.clone(), self.y.clone(), ex, ey])
     }
 
     /// Run the next round with the inverse of its denominator.
     fn round(&mut self, inverse: &BigUint) {
-        let p = p();
-        let [ex, n1, d1, d2, d] = self.first();
-        let l1 = &n1 * (inverse * &d % &p) % &p;
-        let w = &self.y * &d2 % &p * (inverse * &d1 % &p) * 2u32 % &p;
-        let l2 = sub_mod(&sub_mod(&BigUint::zero(), &l1), &w);
-        let x3 = (sub_mod(&(&l2 * &l2 % &p), &(&l1 * &l1 % &p)) + ex) % &p;
-        let y3 = sub_mod(&(&l2 * sub_mod(&self.x, &x3) % &p), &self.y);
-        (self.x, self.y) = (x3, y3);
+        let mut inputs = self.first();
+        inputs[COMB_ITEMS] = inverse.clone();
+        inputs.resize(COMB_ITEMS + 4, BigUint::zero());
+        let [.., x3, y3] = &run(&self.second, &inputs)[..] else {
+            unreachable!()
+        };
+        (self.x, self.y) = (x3.clone(), y3.clone());
         self.column -= 1;
     }
 }
 
-/// The hinted inverse of a step, each pair's inverse and the comb round's
-/// inverse, or `None` when a denominator is zero.
-fn step_inverses(pairs: &[Pair], chord: bool, comb: &BigUint) -> Option<(BigUint, Vec<BigUint>, BigUint)> {
-    let p = p();
-    let scale = if chord { BigUint::one() } else { tangent_scale() };
-    let norms: Vec<BigUint> = pairs.iter().map(|pair| pair.norm(chord)).collect();
-    if comb.is_zero() || norms.iter().any(Zero::is_zero) {
+/// The hinted inverse `h` of a step, each pair's inverse and the comb round's
+/// inverse, from the script's inverse program, or `None` when a denominator
+/// is zero.
+fn step_inverses(
+    program: &(Program, Vec<V>),
+    pairs: &[Pair],
+    comb: Option<&BigUint>,
+    chord: bool,
+) -> Option<(BigUint, Vec<BigUint>, BigUint)> {
+    let base = 3 * BLOCK + 2;
+    let count = base + if comb.is_some() { COMB_ITEMS + 2 } else { 1 };
+    let mut inputs = vec![BigUint::zero(); count];
+    for (k, pair) in pairs.iter().enumerate() {
+        inputs[k * FIXED + 3..k * FIXED + 7].clone_from_slice(&pair.q);
+        inputs[T_REGION + 4 * k..T_REGION + 4 * k + 4].clone_from_slice(&pair.t);
+    }
+    if let Some(comb) = comb {
+        inputs[count - 2] = comb.clone();
+    }
+    // With h = 1, the program's check is the product of the denominators. A
+    // tangent step without a comb round takes h = (3/2) / (n0 n1 n2).
+    inputs[count - 1] = BigUint::one();
+    let first = run(program, &inputs);
+    let check = &first[count + 2];
+    if check.is_zero() {
         return None;
     }
-    let product = norms.iter().fold(comb.clone(), |acc, n| acc * n % &p);
-    Some((
-        invert(&product),
-        norms.iter().map(|n| invert(n) * &scale % &p).collect(),
-        invert(comb),
-    ))
+    let h = if comb.is_none() && !chord {
+        invert(check) * tangent_scale() % p()
+    } else {
+        invert(check)
+    };
+    inputs[count - 1] = h.clone();
+    let out = run(program, &inputs);
+    Some((h, out[count - 1..count + 2].to_vec(), out[count - 2].clone()))
 }
 
 fn absorb(state: &mut Vec<u8>, item: &[u8]) {
     let mut hash = Sha256::new();
-    hash.update(&*state);
     hash.update(item);
+    hash.update(&*state);
     *state = hash.finalize().to_vec();
 }
 
 /// The witness for `input`. `residue` overrides the residue witness `c` (a
 /// false statement has none), and `claimed` the `vk_x` the spender claims and
-/// the `gamma` walk uses; the comb still runs on `input`.
+/// the `gamma` walk uses; the comb still runs on `input`. `last_class`
+/// overrides the class at the last group boundary.
 pub(crate) fn prove(
     vk: &VerifyingKey<Bn254>,
     proof: &Proof<Bn254>,
     input: &BigUint,
     residue: Option<Fq12>,
     claimed: Option<G1Affine>,
+    last_class: Option<[BigUint; 6]>,
 ) -> Witness {
     let p = p();
     let key = Key::new(vk);
@@ -216,24 +244,34 @@ pub(crate) fn prove(
     // modulo P12.
     let start = poly::class_poly(&gc, -1);
     let (mut current, mut value) = (start.clone(), start);
-    let mut hints: Vec<BigUint> = Vec::new();
+    let mut hints: Vec<Vec<u8>> = Vec::new();
     let mut relations: Vec<Poly> = Vec::new();
     let multiply = |current: &mut Poly, value: &mut Poly, factor: &Poly| {
         *current = poly::mul(current, factor);
         *value = poly::reduce(&poly::mul(value, factor));
     };
     let mut comb = Comb::new(&key, input);
+    let inverse = inverse_program(false, true);
+    let inverse_nc = [inverse_program(false, false), inverse_program(true, false)];
     let mut walk = |pairs: &mut Vec<Pair>,
-                    hints: &mut Vec<BigUint>,
+                    hints: &mut Vec<Vec<u8>>,
                     current: &mut Poly,
                     value: &mut Poly,
-                    fragment: &PairProgram,
+                    fragment: &[PairProgram; 3],
                     chord: bool| {
-        let (hint, inverses, comb_inverse) = step_inverses(pairs, chord, &comb.denominator())
-            .expect("a walk of a point of order r has no exceptional step");
-        comb.round(&comb_inverse);
-        hints.push(hint);
-        for (pair, inverse) in pairs.iter_mut().zip(&inverses) {
+        let (hint, inverses) = if !chord && comb.column > 0 {
+            let denominator = comb.first()[COMB_ITEMS].clone();
+            let (hint, inverses, comb_inverse) = step_inverses(&inverse, pairs, Some(&denominator), chord)
+                .expect("a walk of a point of order r has no exceptional step");
+            comb.round(&comb_inverse);
+            (hint, inverses)
+        } else {
+            let (hint, inverses, _) = step_inverses(&inverse_nc[chord as usize], pairs, None, chord)
+                .expect("a walk of a point of order r has no exceptional step");
+            (hint, inverses)
+        };
+        hints.push(item(&hint));
+        for ((pair, inverse), fragment) in pairs.iter_mut().zip(&inverses).zip(fragment) {
             let line = pair.step(fragment, inverse);
             multiply(current, value, &line);
         }
@@ -264,9 +302,7 @@ pub(crate) fn prove(
                 true,
             ),
             Op::PostAdd(sign) => {
-                for pair in pairs.iter_mut() {
-                    pair.psi(&fragments.psi);
-                }
+                psi(&mut pairs, &fragments.psi);
                 walk(
                     &mut pairs,
                     &mut hints,
@@ -277,28 +313,23 @@ pub(crate) fn prove(
                 )
             }
             Op::GroupEnd => {
-                let hint = poly::class(&value);
+                let hint = match &last_class {
+                    Some(class) if relations.len() + 1 == schedule.groups => class.clone(),
+                    _ => poly::class(&value),
+                };
                 relations.push(poly::mul(&current, &poly::class_poly(&hint, -1)));
                 current = poly::class_poly(&hint, 1);
                 value = current.clone();
-                hints.extend(hint);
+                hints.push(hint.iter().flat_map(|c| {
+                    let mut bytes = c.to_bytes_le();
+                    bytes.resize(32, 0);
+                    bytes
+                }).collect());
             }
             Op::Tail => {
                 multiply(&mut current, &mut value, &poly::class_poly(&key.alpha_beta, 1));
-                // The classes of c^(p^n), from the tower coordinates of gc.
-                for (n, sign) in [(1u32, -1i8), (2, 1), (3, -1)] {
-                    let mut class: [BigUint; 6] = std::array::from_fn(|_| BigUint::zero());
-                    for k in 0..3 {
-                        let a = [(&gc[k] + &gc[k + 3] * 9u32) % &p, gc[k + 3].clone()];
-                        let a = if n % 2 == 1 {
-                            [a[0].clone(), (&p - &a[1]) % &p]
-                        } else {
-                            a
-                        };
-                        let h = field::fp2_mul(&a, &field::frobenius_class_constant(n, k));
-                        class[k] = (&h[0] + &p * 9u32 - &h[1] * 9u32) % &p;
-                        class[k + 3] = h[1].clone();
-                    }
+                for (n, sign) in [(1, -1i8), (2, 1), (3, -1)] {
+                    let class = poly::class(&poly::from_fq12(&residue.frobenius_map(n)));
                     multiply(&mut current, &mut value, &poly::class_poly(&class, sign));
                 }
             }
@@ -306,7 +337,6 @@ pub(crate) fn prove(
     }
     relations.push(current);
     assert_eq!([comb.x, comb.y], g1(&comb_result), "the comb ends on vk_x");
-    assert_eq!(hints.len(), schedule.hint_items());
     let mut consistent = relations.iter().all(|relation| {
         poly::reduce(relation)
             .iter()
@@ -321,10 +351,12 @@ pub(crate) fn prove(
     stack.extend(g1(&proof.c).iter().map(item));
     stack.push(item(input));
     stack.extend(g1(&vkx).iter().map(item));
-    stack.extend(hints.iter().map(item));
+    stack.extend(hints);
     let mut state = Vec::new();
-    for entry in stack.iter().rev() {
-        absorb(&mut state, entry);
+    for (entry, hashed) in stack.iter().zip(schedule.hashed()).rev() {
+        if hashed {
+            absorb(&mut state, entry);
+        }
     }
     let rho = BigUint::from_bytes_le(&state) % &p;
 
@@ -342,6 +374,9 @@ pub(crate) fn prove(
     consistent &= remainder.iter().all(Zero::is_zero);
     assert!(quotient.iter().skip(1).step_by(2).all(Zero::is_zero));
     let mut coefficients: Vec<BigUint> = quotient.iter().step_by(2).cloned().collect();
+    while coefficients.last().is_some_and(Zero::is_zero) {
+        coefficients.pop();
+    }
     assert!(coefficients.len() <= schedule.quotient);
     coefficients.resize(schedule.quotient, BigUint::zero());
 
@@ -350,5 +385,6 @@ pub(crate) fn prove(
     Witness {
         stack: witness,
         consistent,
+        relations,
     }
 }
