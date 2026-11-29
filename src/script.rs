@@ -10,7 +10,7 @@
 //!    and prepare the comb table for `vk_x`.
 //! 3. Run the Miller loop on three affine G2 walks (`gamma` at `vk_x`,
 //!    `delta` at `C`, `B` at `-A`). Each step takes one hinted inverse, which
-//!    in the first 51 tangent steps also serves one round of the `vk_x` comb. The running product is kept
+//!    in a tangent step also serves one round of the `vk_x` comb. The running product is kept
 //!    at `z` and `-z`; at each group boundary it is folded into an
 //!    accumulator against the hinted class.
 //! 4. Check the batched identity `acc = z P12(z) Q(z^2)`, that `B`'s walk
@@ -18,7 +18,7 @@
 //!    ends on the claimed `vk_x`.
 //!
 //! Main stack in the loop, deepest first:
-//!   `vk_x (2)`, the comb data (66), `RHS`, `C` (13), `F0, F1, F2`, `T0, T1, T2`, `P+`, `P-`
+//!   `vk_x (2)`, the comb data (18), `RHS`, `C` (13), `F0, F1, F2`, `T0, T1, T2`, `P+`, `P-`
 //! with
 //!   `C     = rho, z, z^2, z^4, z^6, z^8, z^10, Cp, Cm, TP, TM, z^3, U z^3`
 //!   `F     = xP z, U xP z, yP, Q (4)`, the read-only items of a pair
@@ -40,7 +40,7 @@ use num_traits::{One, Zero};
 use crate::field::{self, g1, g2, p, r, ATE_NAF};
 use crate::opcodes::*;
 use crate::poly;
-use crate::program::{fp2_lin, fp2_mul, fp2_mul_conj, fp2_sum, push_index, push_number, Fp2V, Program, Term, Terms, V};
+use crate::program::{assemble, fp2_lin, fp2_mul, fp2_mul_conj, fp2_sum, push_index, push_number, Fp2V, Program, Term, Terms, V};
 
 pub(crate) const C_LEN: usize = 13;
 pub(crate) const BLOCK: usize = 11;
@@ -57,12 +57,33 @@ fn bounded(inputs: usize, wide: &[usize]) -> (Program, Vec<V>) {
     Program::with_bounds(bounds)
 }
 
+// Names for the listings of the stack regions described above.
+
+/// The pair items: each walk's read-only items, then the current points, the
+/// one stepped next first.
+fn pair_names() -> String {
+    let fixed = ["g", "d", "b"].map(|w| format!("xz_{w} uxz_{w} yp_{w} qx0_{w} qx1_{w} qy0_{w} qy1_{w}"));
+    format!("{} x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3", fixed.join(" "))
+}
+
+/// `C`, the pair items and the running product.
+fn state_names() -> String {
+    format!("rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 {} pp pm", pair_names())
+}
+
+/// The comb data: the packed rows, the table (entry 0 on top) and the mask.
+fn comb_data_names() -> String {
+    let table: String = (0..ENTRIES).rev().map(|e| format!("e{e}x e{e}y ")).collect();
+    format!("m {table}mask")
+}
+
 // ---------------------------------------------------------------------------
 // Walk steps.
 
 /// A walk step on the top pair block. Program inputs, deepest first:
-/// `z^3, U z^3, block, block, P+, P-, block, inv`, where `inv` is the inverse
-/// of the block's entry in the step's [`inverse_program`].
+/// `z^3, U z^3`, the three walks' read-only items, the three current points,
+/// `P+, P-, inv`, where `inv` is the inverse of the block's entry in the
+/// step's [`inverse_program`].
 pub(crate) struct PairProgram {
     pub(crate) program: Program,
     outputs: Vec<V>,
@@ -104,6 +125,7 @@ fn pair_program(
     // z^3 is stored plus p, so that odd needs no bias.
     bounds[0] = &p * 2u32;
     let (mut program, inputs) = Program::with_bounds(bounds);
+    program.name(&inputs, &format!("z3 uz3 {} pp pm inv", pair_names()));
     for k in 0..3 {
         program.set_floor(inputs[2 + k * FIXED + 2], y_bias() - &p);
     }
@@ -147,6 +169,10 @@ fn pair_program(
     let at_minus_z = program.sop(vec![(1, Term::Lin(y_p)), (-1, Term::Lin(odd))], true);
     let next_plus = program.sop(vec![(1, Term::Mul(p_plus, at_z))], true);
     let next_minus = program.sop(vec![(1, Term::Mul(p_minus, at_minus_z))], true);
+    program.name(
+        &[m.0, m.1, slope.0, slope.1, nx.0, nx.1, c0.0, c0.1, ny.0, ny.1, odd, at_z, at_minus_z, next_plus, next_minus],
+        "m0 m1 l0 l1 nx0 nx1 c0 c1 ny0 ny1 odd line line_neg pp_ pm_",
+    );
 
     let mut outputs = inputs[..PAIR_T].to_vec();
     outputs.extend(&inputs[PAIR_T + 4..p_index]);
@@ -193,8 +219,7 @@ fn add_program(sign: i64, pair: usize) -> PairProgram {
 }
 
 /// `3/2`, the tangent slope's constant, which a tangent's derived inverses
-/// carry: the script multiplies the hint by it in a step with a comb round,
-/// and the hint `(3/2) / (n0 n1 n2)` carries it in the other tangent steps.
+/// carry: the script multiplies the hint by it.
 pub(crate) fn tangent_scale() -> BigUint {
     (p() + 3u32) / 2u32
 }
@@ -203,17 +228,16 @@ pub(crate) fn tangent_scale() -> BigUint {
 /// `x, y, ex, n1, d1, d2, D` (see [`comb_first_program`]).
 pub(crate) const COMB_ITEMS: usize = 7;
 
-/// The inverses of a step from one hinted inverse: `h = 1 / (n0 n1 n2 n3)`
-/// with a comb round, else `1 / (n0 n1 n2)` (chord) or `(3/2) / (n0 n1 n2)`
-/// (tangent).
-/// Inputs: the three blocks, `P+, P-`, the comb round's items, its
-/// denominator `n3`, and `h`. Outputs: the blocks, `P+, P-`, the comb items,
-/// `1 / n3`, the inverse for each block (deepest block first), and `h` times
-/// the norms, which the script compares with one (with 3/2 in a tangent step
-/// without a comb round). `n` is `|yT|^2` for a
-/// tangent and `|xT - xQ|^2` for a chord, and a tangent's block inverses carry
-/// the slope's factor 3/2.
-pub(crate) fn inverse_program(chord: bool, comb: bool) -> (Program, Vec<V>) {
+/// The inverses of a step from one hinted inverse: `h = 1 / (n0 n1 n2 n3)` in
+/// a tangent step, which has a comb round, and `1 / (n0 n1 n2)` in a chord step.
+/// Inputs: the three blocks, `P+, P-`, in a tangent step the comb round's
+/// items and its denominator `n3`, and `h`. Outputs: the blocks, `P+, P-`, the
+/// comb items, `1 / n3`, the inverse for each block (deepest block first), and
+/// `h` times the denominators, which the script compares with one. `n` is
+/// `|yT|^2` for a tangent and `|xT - xQ|^2` for a chord, and a tangent's block
+/// inverses carry the slope's factor 3/2.
+pub(crate) fn inverse_program(chord: bool) -> (Program, Vec<V>) {
+    let comb = !chord;
     let base = 3 * BLOCK + 2;
     let count = base + if comb { COMB_ITEMS + 2 } else { 1 };
     let wide: Vec<usize> = if comb {
@@ -222,6 +246,8 @@ pub(crate) fn inverse_program(chord: bool, comb: bool) -> (Program, Vec<V>) {
         vec![base - 2, base - 1]
     };
     let (mut program, inputs) = bounded(count, &wide);
+    let comb_names = if comb { "cx cy ex n1 d1 d2 dd n3" } else { "" };
+    program.name(&inputs, &format!("{} pp pm {comb_names} h", pair_names()));
     let h = inputs[count - 1];
     let norms: Vec<V> = (0..3)
         .map(|k| {
@@ -238,19 +264,14 @@ pub(crate) fn inverse_program(chord: bool, comb: bool) -> (Program, Vec<V>) {
         })
         .collect();
     let n01 = program.sop_pinned(vec![(1, Term::Mul(norms[0], norms[1]))]);
-    // Without a comb round, a tangent's hint already carries 3/2.
-    let scaled = if chord || !comb {
-        h
-    } else {
-        program.sop(vec![(1, Term::MulConst(h, tangent_scale()))], true)
-    };
-    if !comb {
-        // h = 1 / (n0 n1 n2); check = scaled n0 n1 n2, which is 1 or 3/2.
-        let t = program.sop_pinned(vec![(1, Term::Mul(scaled, norms[2]))]);
+    if chord {
+        // h = 1 / (n0 n1 n2); check = h n0 n1 n2.
+        let t = program.sop_pinned(vec![(1, Term::Mul(h, norms[2]))]);
         let i0 = program.sop_pinned(vec![(1, Term::Mul(t, norms[1]))]);
         let i1 = program.sop_pinned(vec![(1, Term::Mul(t, norms[0]))]);
-        let i2 = program.sop_pinned(vec![(1, Term::Mul(scaled, n01))]);
+        let i2 = program.sop_pinned(vec![(1, Term::Mul(h, n01))]);
         let check = program.sop_pinned(vec![(1, Term::Mul(t, n01))]);
+        program.name(&[i0, i1, i2, check], "inv0 inv1 inv2 check");
         let mut outputs = inputs[..count - 1].to_vec();
         outputs.extend([i0, i1, i2, check]);
         return (program, outputs);
@@ -258,12 +279,14 @@ pub(crate) fn inverse_program(chord: bool, comb: bool) -> (Program, Vec<V>) {
     let n3 = inputs[count - 2];
     let n012 = program.sop(vec![(1, Term::Mul(n01, norms[2]))], true);
     let comb_inverse = program.sop_pinned(vec![(1, Term::Mul(h, n012))]);
+    let scaled = program.sop(vec![(1, Term::MulConst(h, tangent_scale()))], true);
     let u = program.sop_pinned(vec![(1, Term::Mul(scaled, n3))]);
     let t = program.sop_pinned(vec![(1, Term::Mul(u, norms[2]))]);
     let i0 = program.sop_pinned(vec![(1, Term::Mul(t, norms[1]))]);
     let i1 = program.sop_pinned(vec![(1, Term::Mul(t, norms[0]))]);
     let i2 = program.sop_pinned(vec![(1, Term::Mul(u, n01))]);
     let check = program.sop_pinned(vec![(1, Term::Mul(comb_inverse, n3))]);
+    program.name(&[comb_inverse, i0, i1, i2, check], "inv3 inv0 inv1 inv2 check");
     let mut outputs = inputs[..count - 2].to_vec();
     outputs.extend([comb_inverse, i0, i1, i2, check]);
     (program, outputs)
@@ -272,11 +295,10 @@ pub(crate) fn inverse_program(chord: bool, comb: bool) -> (Program, Vec<V>) {
 // ---------------------------------------------------------------------------
 // The vk_x comb.
 
-/// One public input is split into five rows of 51 bits, and one column of
-/// the rows indexes a 32-entry table: 51 rounds, one in each of the first 51
-/// tangent steps.
-pub(crate) const ROWS: usize = 5;
-pub(crate) const BITS: usize = 51;
+/// One public input is split into four rows of 65 bits, and one column of
+/// the rows indexes a 16-entry table: 65 rounds, one in each tangent step.
+pub(crate) const ROWS: usize = 4;
+pub(crate) const BITS: usize = 65;
 /// Stored table entries: the other half are their negatives.
 const ENTRIES: usize = 1 << (ROWS - 1);
 /// Main-stack items of the comb data: the packed rows `M`, the table, the mask.
@@ -293,6 +315,7 @@ pub(crate) fn comb_first_program() -> (Program, Vec<V>) {
     // The table entries are pushed plus p, so n1 and d1 need no bias.
     let p = p();
     let (mut program, inputs) = Program::with_bounds(vec![&p - 1u32, &p - 1u32, &p * 2u32, &p * 2u32]);
+    program.name(&inputs, "cx cy ex ey");
     program.set_floor(inputs[2], p.clone());
     program.set_floor(inputs[3], p);
     let (x, y, ex, ey) = (inputs[0], inputs[1], inputs[2], inputs[3]);
@@ -302,6 +325,7 @@ pub(crate) fn comb_first_program() -> (Program, Vec<V>) {
     let s = program.sop(vec![(2, Term::Lin(x)), (1, Term::Lin(ex))], false);
     let big_d = program.sop_pinned(vec![(1, Term::Mul(n1, n1)), (-1, Term::Mul(s, d2))]);
     let product = program.sop_pinned(vec![(1, Term::Mul(d1, big_d))]);
+    program.name(&[n1, d1, d2, big_d, product], "n1 d1 d2 dd n3");
     (program, vec![x, y, ex, n1, d1, d2, big_d, product])
 }
 
@@ -313,6 +337,7 @@ pub(crate) fn comb_first_program() -> (Program, Vec<V>) {
 /// `x3 = l2^2 - l1^2 + ex`, `y3 = l2 (x - x3) - y`.
 pub(crate) fn comb_second_program() -> (Program, Vec<V>) {
     let (mut program, inputs) = bounded(COMB_ITEMS + 1 + 3, &[3, 4]);
+    program.name(&inputs, "cx cy ex n1 d1 d2 dd inv3 inv0 inv1 inv2");
     let (x, y, ex, n1, d1, d2, big_d, i) = (
         inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], inputs[6], inputs[7],
     );
@@ -328,6 +353,7 @@ pub(crate) fn comb_second_program() -> (Program, Vec<V>) {
     let a = program.sop(vec![(1, Term::Lin(l1)), (1, Term::Lin(k))], false);
     let dx = program.sop(vec![(1, Term::Lin(x3)), (-1, Term::Lin(x))], false);
     let y3 = program.sop_pinned(vec![(1, Term::Mul(a, dx)), (-1, Term::Lin(y))]);
+    program.name(&[x3, y3], "cx_ cy_");
     let mut outputs = inputs[COMB_ITEMS + 1..].to_vec();
     outputs.extend([x3, y3]);
     (program, outputs)
@@ -365,6 +391,7 @@ pub(crate) struct PsiProgram {
 
 fn psi_program() -> PsiProgram {
     let (mut program, inputs) = bounded(3 * BLOCK + 2, &[3 * BLOCK, 3 * BLOCK + 1]);
+    program.name(&inputs, &format!("{} pp pm", pair_names()));
     let mut outputs = inputs.clone();
     let image = std::array::from_fn(|k| {
         let b = &inputs[k * FIXED..];
@@ -372,6 +399,8 @@ fn psi_program() -> PsiProgram {
         let x = fp2_sum(&mut program, vec![tx], true);
         let y = fp2_sum(&mut program, vec![ty], true);
         let image = [x.0, x.1, y.0, y.1];
+        let w = ["g", "d", "b"][k];
+        program.name(&image, &format!("qx0_{w}_ qx1_{w}_ qy0_{w}_ qy1_{w}_"));
         outputs[k * FIXED + 3..k * FIXED + 7].copy_from_slice(&image);
         image
     });
@@ -385,8 +414,10 @@ fn psi_program() -> PsiProgram {
 /// `P+ <- P+^2, P- <- P-^2`.
 fn square_program() -> (Program, Vec<V>) {
     let (mut program, inputs) = bounded(2, &[0, 1]);
+    program.name(&inputs, "pp pm");
     let a = program.sop(vec![(1, Term::Mul(inputs[0], inputs[0]))], true);
     let b = program.sop(vec![(1, Term::Mul(inputs[1], inputs[1]))], true);
+    program.name(&[a, b], "pp_ pm_");
     (program, vec![a, b])
 }
 
@@ -395,8 +426,10 @@ fn square_program() -> (Program, Vec<V>) {
 fn factor_program(picks: [usize; 2]) -> (Program, Vec<V>) {
     let count = 6 + 3 * BLOCK + 2;
     let (mut program, inputs) = bounded(count, &[count - 2, count - 1]);
+    program.name(&inputs, &format!("cp cm tp tm z3 uz3 {} pp pm", pair_names()));
     let a = program.sop(vec![(1, Term::Mul(inputs[count - 2], inputs[picks[0]]))], true);
     let b = program.sop(vec![(1, Term::Mul(inputs[count - 1], inputs[picks[1]]))], true);
+    program.name(&[a, b], "pp_ pm_");
     let mut outputs = inputs[..count - 2].to_vec();
     outputs.extend([a, b]);
     (program, outputs)
@@ -411,6 +444,7 @@ fn factor_program(picks: [usize; 2]) -> (Program, Vec<V>) {
 fn group_end_program() -> (Program, Vec<V>) {
     let count = STATE + 3 + 6;
     let (mut program, inputs) = bounded(count, &[STATE - 2, STATE - 1]);
+    program.name(&inputs, &format!("{} cx cy acc g0 g1 g2 g3 g4 g5", state_names()));
     let (rho, z) = (inputs[0], inputs[1]);
     let (p_plus, p_minus, acc) = (inputs[STATE - 2], inputs[STATE - 1], inputs[STATE + 2]);
     let g = &inputs[STATE + 3..];
@@ -429,6 +463,7 @@ fn group_end_program() -> (Program, Vec<V>) {
         ],
         true,
     );
+    program.name(&[next_plus, next_minus, next_acc], "pp_ pm_ acc_");
     let mut outputs = inputs[..STATE - 2].to_vec();
     outputs.extend([next_plus, next_minus, inputs[STATE], inputs[STATE + 1], next_acc]);
     (program, outputs)
@@ -508,6 +543,7 @@ fn comb_constants(vk: &VerifyingKey<Bn254>) -> (Vec<[BigUint; 2]>, [BigUint; 2])
 /// `yC^2 - xC^3`.
 fn curve_program() -> (Program, Vec<V>) {
     let (mut program, inputs) = bounded(10 + COMB_DATA, &[]);
+    program.name(&inputs, &format!("bx0 bx1 by0 by1 ax ay cx cy vx vy {}", comb_data_names()));
     let (bx, by) = ((inputs[0], inputs[1]), (inputs[2], inputs[3]));
     let bx2 = fp2_sum(&mut program, vec![fp2_mul(bx, bx, 1)], true);
     let b = fp2_sum(&mut program, vec![fp2_mul(by, by, 1), fp2_mul(bx2, bx, -1)], true);
@@ -520,11 +556,9 @@ fn curve_program() -> (Program, Vec<V>) {
         let x2 = program.sop(vec![(1, Term::Mul(x, x))], true);
         outputs.push(program.sop(vec![(1, Term::Mul(y, y)), (-1, Term::Mul(x2, x))], true));
     }
+    let checks = &outputs[outputs.len() - 4..];
+    program.name(checks, "on_b0 on_b1 on_a on_c");
     (program, outputs)
-}
-
-fn constant(program: &mut Program, value: &BigUint) -> V {
-    program.sop(vec![(1, Term::Const(value.clone()))], false)
 }
 
 fn copy(program: &mut Program, value: V) -> V {
@@ -532,11 +566,17 @@ fn copy(program: &mut Program, value: V) -> V {
 }
 
 /// Build the loop state. Inputs: `z, z^2, Q(z^2), rho, gc (6), B (4), A (2),
-/// C (2), vk_x (2)` and the comb data. Outputs: `vk_x`, the comb data, `RHS`,
-/// then the state described above, with the blocks in the order gamma (at
-/// `vk_x`), delta (at `C`), `B` (at `-A`).
-fn setup_program(key: &Key) -> (Program, Vec<V>) {
-    let (mut program, inputs) = bounded(20 + COMB_DATA, &[]);
+/// C (2), vk_x (2)`, the comb data and the key's constants `gamma (4),
+/// delta (4)` and the class of `e(alpha, beta)`'s Miller value (6). Outputs:
+/// `vk_x`, the comb data, `RHS`, then the state described above, with the
+/// blocks in the order gamma (at `vk_x`), delta (at `C`), `B` (at `-A`).
+fn setup_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(20 + COMB_DATA + KEY_ITEMS, &[]);
+    let key_names = "gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1 ab0 ab1 ab2 ab3 ab4 ab5";
+    let witness_names = "z z2 qz rho gc0 gc1 gc2 gc3 gc4 gc5 bx0 bx1 by0 by1 ax ay cx cy vx vy";
+    program.name(&inputs, &format!("{witness_names} {} {key_names}", comb_data_names()));
+    let key = &inputs[20 + COMB_DATA..];
+    let (gamma, delta, alpha_beta) = (&key[..4], &key[4..8], &key[8..]);
     let (z, z2, quotient, rho) = (inputs[0], inputs[1], inputs[2], inputs[3]);
     let gc = &inputs[4..10];
     let b = &inputs[10..14];
@@ -619,9 +659,9 @@ fn setup_program(key: &Key) -> (Program, Vec<V>) {
             program.sop_pinned(terms)
         })
         .collect();
-    let mut terms = vec![(1, Term::Const(key.alpha_beta[0].clone()))];
+    let mut terms = vec![(1, Term::Lin(alpha_beta[0]))];
     for k in 1..6 {
-        terms.push((1, Term::MulConst(powers[k - 1], key.alpha_beta[k].clone())));
+        terms.push((1, Term::Mul(powers[k - 1], alpha_beta[k])));
     }
     let fixed = program.sop_pinned(terms);
     // Tail factor (K + w) conj(c^p) c^(p^2) conj(c^(p^3)) at z and -z.
@@ -637,7 +677,7 @@ fn setup_program(key: &Key) -> (Program, Vec<V>) {
     let tail_minus = tail(&mut program, -1);
 
     let z3_biased = program.sop(vec![(1, Term::Lin(z3)), (1, Term::Const(p()))], false);
-    let mut outputs = inputs[18..].to_vec();
+    let mut outputs = inputs[18..20 + COMB_DATA].to_vec();
     outputs.extend([
         rhs, rho, z, z2, z4, z6, z8, z10, c_plus, c_minus, tail_plus, tail_minus, z3_biased, uz3,
     ]);
@@ -654,8 +694,8 @@ fn setup_program(key: &Key) -> (Program, Vec<V>) {
     // Each base Q is stored with its x-coordinate negated, so that chords add it.
     let negate =
         |program: &mut Program, v: V| program.sop(vec![(1, Term::Const(p())), (-1, Term::Lin(v))], false);
-    for (point, x, y) in [(&key.gamma, vx, claimed_y), (&key.delta, cx, cy)] {
-        let t: [V; 4] = std::array::from_fn(|i| constant(&mut program, &point[i]));
+    for (point, x, y) in [(gamma, vx, claimed_y), (delta, cx, cy)] {
+        let t: [V; 4] = std::array::from_fn(|i| point[i]);
         let q = [
             negate(&mut program, t[0]),
             negate(&mut program, t[1]),
@@ -671,18 +711,24 @@ fn setup_program(key: &Key) -> (Program, Vec<V>) {
     outputs.extend(points);
     outputs.push(copy(&mut program, c_minus));
     outputs.push(copy(&mut program, c_plus));
+    program.name(&outputs[2 + COMB_DATA..], &format!("rhs {}", state_names()));
     (program, outputs)
 }
 
+/// Items under the final checks: `vk_x`, the comb data, `RHS`, the state, the
+/// comb accumulator, `acc`.
+const FINAL_INPUTS: usize = 2 + COMB_DATA + 1 + STATE + 3;
+
 /// Final checks. Inputs: `vk_x`, the comb data, `RHS`, the state, the comb
-/// accumulator, `acc`. Outputs: `acc rho + P+ - P-`, `RHS`, and six limbs that
+/// accumulator, `acc`. Outputs: the inputs, `acc rho + P+ - P-`, `RHS`, and four limbs that
 /// are zero when the endpoint of the `B` walk is `-psi^3(B)` and the comb
 /// accumulator is the claimed `vk_x`.
 fn final_program() -> (Program, Vec<V>) {
     let base = 2 + COMB_DATA;
-    let count = base + 1 + STATE + 3;
+    let count = FINAL_INPUTS;
     let state = base + 1;
     let (mut program, inputs) = bounded(count, &[state + STATE - 2, state + STATE - 1]);
+    program.name(&inputs, &format!("vx vy {} rhs {} cx cy acc", comb_data_names(), state_names()));
     let (rhs, rho) = (inputs[base], inputs[state]);
     let (p_plus, p_minus) = (inputs[state + STATE - 2], inputs[state + STATE - 1]);
     let (comb_x, comb_y, acc) = (inputs[count - 3], inputs[count - 2], inputs[count - 1]);
@@ -705,7 +751,10 @@ fn final_program() -> (Program, Vec<V>) {
     let dx = fp2_sum(&mut program, vec![tx], true);
     let cx = program.sop_pinned(vec![(1, Term::Lin(comb_x)), (-1, Term::Lin(inputs[0]))]);
     let cy = program.sop_pinned(vec![(1, Term::Lin(comb_y)), (-1, Term::Lin(inputs[1]))]);
-    (program, vec![total, rhs, dx.0, dx.1, cx, cy])
+    program.name(&[total, dx.0, dx.1, cx, cy], "lhs dx0 dx1 dcx dcy");
+    let mut outputs = inputs.clone();
+    outputs.extend([total, rhs, dx.0, dx.1, cx, cy]);
+    (program, outputs)
 }
 
 // ---------------------------------------------------------------------------
@@ -795,7 +844,7 @@ impl Schedule {
             .min_by_key(|schedule| 215 * schedule.groups + 36 * schedule.quotient)
             .unwrap();
         let tangents = schedule.ops.iter().filter(|op| matches!(op, Op::Double)).count();
-        assert!(tangents >= BITS, "at most one comb round per tangent step");
+        assert_eq!(tangents, BITS, "one comb round per tangent step");
         schedule
     }
 
@@ -815,6 +864,10 @@ impl Schedule {
         out
     }
 }
+
+/// The key's constants that the setup takes: `gamma (4), delta (4)` and the
+/// class of `e(alpha, beta)`'s Miller value (6).
+const KEY_ITEMS: usize = 14;
 
 /// Witness items between the quotient and the hints:
 /// `gc (6), B (4), A (2), C (2)`, the public input and `vk_x (2)`.
@@ -844,8 +897,61 @@ impl Fragments {
     }
 }
 
-fn compiled(program: &(Program, Vec<V>)) -> Vec<u8> {
-    program.0.compile(&program.1)
+/// The stack code of a program, from `schedules/<name>.asm`.
+pub(crate) fn scheduled(name: &str) -> Vec<u8> {
+    let (_, asm) = SCHEDULES.iter().find(|s| s.0 == name).unwrap_or_else(|| panic!("no schedule {name}"));
+    assemble(asm)
+}
+
+macro_rules! schedules {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_str!(concat!("../schedules/", $name, ".asm")))),*]
+    };
+}
+
+/// The stack code `tools/schedule.py` found for each program with `gsr
+/// schedule`. The test `schedules_are_current` verifies it.
+const SCHEDULES: &[(&str, &str)] = schedules!(
+    "curve", "setup", "square", "residue_plus", "residue_minus", "tail", "group_end", "comb_first",
+    "comb_second", "inverse_tangent", "inverse_chord", "psi", "final", "double0", "double1",
+    "double2", "add_plus0", "add_plus1", "add_plus2", "add_minus0", "add_minus1", "add_minus2",
+);
+
+/// Every program of the script by the name of its schedule, with its listing:
+/// what `gsr schedule` reads and `schedules/<name>.txt` holds.
+pub fn listings() -> Vec<(String, String)> {
+    let schedule = Schedule::new();
+    let count = |op: Op| schedule.ops.iter().filter(|o| **o == op).count();
+    let doubles = count(Op::Double);
+    let adds = |sign: i8| count(Op::Add(sign)) + count(Op::PostAdd(sign));
+    let mut all: Vec<(String, (Program, Vec<V>), usize)> = vec![
+        ("curve".into(), curve_program(), 1),
+        ("setup".into(), setup_program(), 1),
+        ("square".into(), square_program(), count(Op::Square)),
+        ("residue_plus".into(), factor_program([1, 0]), count(Op::Residue(1))),
+        ("residue_minus".into(), factor_program([0, 1]), count(Op::Residue(-1))),
+        ("tail".into(), factor_program([2, 3]), 1),
+        ("group_end".into(), group_end_program(), schedule.groups),
+        ("comb_first".into(), comb_first_program(), BITS),
+        ("comb_second".into(), comb_second_program(), BITS),
+        ("inverse_tangent".into(), inverse_program(false), doubles),
+        ("inverse_chord".into(), inverse_program(true), adds(1) + adds(-1)),
+        ("final".into(), final_program(), 1),
+    ];
+    let Fragments { double, add: [plus, minus], psi } = Fragments::new();
+    all.push(("psi".into(), (psi.program, psi.outputs), 2));
+    let pairs = [("double", double, doubles), ("add_plus", plus, adds(1)), ("add_minus", minus, adds(-1))];
+    for (name, programs, runs) in pairs {
+        for (k, pair) in programs.into_iter().enumerate() {
+            all.push((format!("{name}{k}"), (pair.program, pair.outputs), runs));
+        }
+    }
+    all.into_iter()
+        .map(|(name, (program, outputs), runs)| {
+            let text = format!("# {name}, run {runs} times\n{}", program.listing(&outputs));
+            (name, text)
+        })
+        .collect()
 }
 
 /// A labelled byte range of the script.
@@ -947,7 +1053,6 @@ pub fn verifier_script(vk: &VerifyingKey<Bn254>) -> Vec<u8> {
 pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
     let key = Key::new(vk);
     let schedule = Schedule::new();
-    let fragments = Fragments::new();
     let p = p();
     let mut s = Builder::default();
 
@@ -1010,37 +1115,36 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
     });
     s.part("curve checks", |out| {
-        out.extend(compiled(&curve_program()));
+        out.extend(scheduled("curve"));
         out.extend([OP_3, OP_EQUALVERIFY, OP_3, OP_EQUALVERIFY]);
         out.extend([OP_NOT, OP_VERIFY, OP_3, OP_EQUALVERIFY]);
     });
-    s.part("setup", |out| out.extend(compiled(&setup_program(&key))));
+    s.part("setup", |out| {
+        for constant in key.gamma.iter().chain(&key.delta).chain(&key.alpha_beta) {
+            push_number(out, constant);
+        }
+        out.extend(scheduled("setup"));
+    });
 
-    let square = compiled(&square_program());
+    let square = scheduled("square");
     // A positive digit multiplies by conj(c) = gc - w.
-    let residue = [
-        compiled(&factor_program([1, 0])),
-        compiled(&factor_program([0, 1])),
-    ];
-    let tail = compiled(&factor_program([2, 3]));
-    let group_end = compiled(&group_end_program());
-    let comb_first = compiled(&comb_first_program());
-    let comb_second = compiled(&comb_second_program());
-    let inverse = compiled(&inverse_program(false, true));
-    let inverse_nc = [
-        compiled(&inverse_program(false, false)),
-        compiled(&inverse_program(true, false)),
-    ];
-    let pairs = |programs: &[PairProgram; 3]| programs.each_ref().map(|pair| pair.program.compile(&pair.outputs));
-    let double = pairs(&fragments.double);
-    let add = fragments.add.each_ref().map(pairs);
-    let psi = fragments.psi.program.compile(&fragments.psi.outputs);
+    let residue = [scheduled("residue_plus"), scheduled("residue_minus")];
+    let tail = scheduled("tail");
+    let group_end = scheduled("group_end");
+    let comb_first = scheduled("comb_first");
+    let comb_second = scheduled("comb_second");
+    let inverse = [scheduled("inverse_tangent"), scheduled("inverse_chord")];
+    let pairs = |name: &str| std::array::from_fn::<_, 3, _>(|pair| scheduled(&format!("{name}{pair}")));
+    let double = pairs("double");
+    let add = [pairs("add_plus"), pairs("add_minus")];
+    let psi = scheduled("psi");
 
-    // A walk step starts with a comb round and one hinted inverse for the
-    // round and the three pairs. The derived inverses wait on the altstack.
+    // A tangent step starts with a comb round. Every step takes one hinted
+    // inverse for the round and the three pairs; the derived inverses wait on
+    // the altstack.
     let mut column = BITS;
     let mut step = |s: &mut Builder, chord: bool, label: &'static str, fragment: &[Vec<u8>; 3]| {
-        if !chord && column > 0 {
+        if !chord {
             column -= 1;
             s.part("vk_x comb", |out| {
                 out.extend([OP_FROMALTSTACK, OP_FROMALTSTACK]);
@@ -1049,7 +1153,7 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             });
             s.part("step inverses", |out| {
                 out.extend([OP_FROMALTSTACK, OP_FROMALTSTACK, OP_SWAP, OP_TOALTSTACK]);
-                out.extend(&inverse);
+                out.extend(&inverse[0]);
                 out.extend([OP_1, OP_EQUALVERIFY]);
             });
             s.part("vk_x comb", |out| {
@@ -1061,13 +1165,8 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
                 // The comb accumulator and acc sit over the hint.
                 out.extend([OP_FROMALTSTACK; 4]);
                 out.extend([OP_SWAP, OP_TOALTSTACK].repeat(3));
-                out.extend(&inverse_nc[chord as usize]);
-                if chord {
-                    out.push(OP_1);
-                } else {
-                    push_number(out, &tangent_scale());
-                }
-                out.push(OP_EQUALVERIFY);
+                out.extend(&inverse[1]);
+                out.extend([OP_1, OP_EQUALVERIFY]);
                 out.extend([OP_TOALTSTACK; 3]);
             });
         }
@@ -1106,14 +1205,15 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             Op::Tail => s.part("tail factors", |out| out.extend(&tail)),
         }
     }
-    assert_eq!(column, 0);
 
     s.part("final checks", |out| {
         out.extend([OP_FROMALTSTACK; 3]);
-        let (last, outputs) = final_program();
-        out.extend(last.compile(&outputs));
+        out.extend(scheduled("final"));
         // The four differences are reduced, so their sum is zero only if each is.
-        out.extend([OP_ADD, OP_ADD, OP_ADD, OP_NOT, OP_VERIFY, OP_EQUAL]);
+        out.extend([OP_ADD, OP_ADD, OP_ADD, OP_NOT, OP_VERIFY, OP_EQUAL, OP_TOALTSTACK]);
+        out.extend([OP_2DROP].repeat(FINAL_INPUTS / 2));
+        out.extend([OP_DROP].repeat(FINAL_INPUTS % 2));
+        out.push(OP_FROMALTSTACK);
     });
     (s.out, s.parts)
 }

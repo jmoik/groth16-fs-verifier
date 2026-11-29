@@ -38,3 +38,33 @@ pub const OP_RSHIFT: u8 = 0x99;
 pub const OP_LESSTHAN: u8 = 0x9f;
 pub const OP_GREATERTHANOREQUAL: u8 = 0xa2;
 pub const OP_SHA256: u8 = 0xa8;
+
+/// The opcode of a name as `gsr` writes it, without `OP_`, for the opcodes
+/// the schedules use.
+pub fn opcode(name: &str) -> Option<u8> {
+    Some(match name {
+        "TOALTSTACK" => OP_TOALTSTACK,
+        "FROMALTSTACK" => OP_FROMALTSTACK,
+        "2DROP" => OP_2DROP,
+        "2DUP" => 0x6e,
+        "3DUP" => 0x6f,
+        "2OVER" => OP_2OVER,
+        "2ROT" => OP_2ROT,
+        "2SWAP" => 0x72,
+        "DROP" => OP_DROP,
+        "DUP" => OP_DUP,
+        "NIP" => OP_NIP,
+        "OVER" => OP_OVER,
+        "PICK" => OP_PICK,
+        "ROLL" => OP_ROLL,
+        "ROT" => OP_ROT,
+        "SWAP" => OP_SWAP,
+        "TUCK" => OP_TUCK,
+        "2MUL" => OP_2MUL,
+        "ADD" => OP_ADD,
+        "SUB" => OP_SUB,
+        "MUL" => OP_MUL,
+        "MOD" => OP_MOD,
+        _ => return None,
+    })
+}

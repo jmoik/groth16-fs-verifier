@@ -14,7 +14,7 @@ mod residue;
 mod script;
 mod witness;
 
-pub use script::{labelled_script, verifier_script, Part};
+pub use script::{labelled_script, listings, verifier_script, Part};
 pub use witness::{fold_input, vk_x, witness, Witness};
 
 #[cfg(test)]

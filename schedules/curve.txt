@@ -1,0 +1,36 @@
+# curve, run 1 times
+in bx0 bx1 by0 by1 ax ay cx cy vx vy m e7x e7y e6x e6y e5x e5y e4x e4y e3x e3y e2x e2y e1x e1y e0x e0y mask
+out bx0 bx1 by0 by1 ax ay cx cy vx vy m e7x e7y e6x e6y e5x e5y e4x e4y e3x e3y e2x e2y e1x e1y e0x e0y mask on_b0 on_b1 on_a on_c
+v28_1 = bx0 : DUP MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+v28_2 = bx1 : DUP MUL
+v28 = v28_1 v28_2 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v29 = bx0 bx1 : MUL 2MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v30_1 = by0 : DUP MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+v30_2 = v29 bx1 : MUL
+v30_3 = v30_1 v30_2 : ADD
+v30_4 = by1 : DUP MUL
+v30_5 = v30_3 v30_4 : SUB
+v30_6 = v28 bx0 : MUL
+v30 = v30_5 v30_6 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v31_1 = by0 by1 : MUL
+v31_2 = v31_1 : 2MUL
+v31_3 =  : 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f
+v31_4 = v31_3 v31_2 : ADD
+v31_5 = v28 bx1 : MUL
+v31_6 = v31_4 v31_5 : SUB
+v31_7 = v29 bx0 : MUL
+v31 = v31_6 v31_7 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+on_b0_1 = v30 : 9 MUL
+on_b0_2 =  : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430
+on_b0_3 = on_b0_2 on_b0_1 : ADD
+on_b0 = on_b0_3 v31 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+on_b1_1 = v31 : 9 MUL
+on_b1 = v30 on_b1_1 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v34 = ax : DUP MUL
+on_a_1 = ay : DUP MUL 0xd3f51ce7823b7466a898e047d96ba2f5fa7a281cf408e4798f7ec4cb856975d3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+on_a_2 = v34 ax : MUL
+on_a = on_a_1 on_a_2 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v36 = cx : DUP MUL
+on_c_1 = cy : DUP MUL 0xd3f51ce7823b7466a898e047d96ba2f5fa7a281cf408e4798f7ec4cb856975d3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+on_c_2 = v36 cx : MUL
+on_c = on_c_1 on_c_2 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

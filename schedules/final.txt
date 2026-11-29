@@ -1,0 +1,18 @@
+# final, run 1 times
+in vx vy m e7x e7y e6x e6y e5x e5y e4x e4y e3x e3y e2x e2y e1x e1y e0x e0y mask rhs rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm cx cy acc
+out vx vy m e7x e7y e6x e6y e5x e5y e4x e4y e3x e3y e2x e2y e1x e1y e0x e0y mask rhs rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm cx cy acc lhs rhs dx0 dx1 dcx dcy
+lhs_1 = acc rho : MUL 0x8efaf9b02d1841781a95e3d022d5022fbbb002036d8ba070534063c2e59cc860 ADD
+lhs_2 = lhs_1 pp : ADD
+lhs = lhs_2 pm : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+dx0_1 = qx0_b : 0x3d556f175795e3990c33c3c210c38cb743b159f53cec0b4cf711794f9847b32f MUL
+dx0_2 = qx1_b : 0xa2cb0f641cd56516ce9d7c0b1d2aae3294075ad78bcca44b20aeeb6150e5c916 MUL
+dx0_3 = dx0_1 dx0_2 : ADD
+dx0 = dx0_3 x0_3 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+dx1_1 = qx0_b : 0xa2cb0f641cd56516ce9d7c0b1d2aae3294075ad78bcca44b20aeeb6150e5c916 MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+dx1_2 = dx1_1 x1_3 : ADD
+dx1_3 = qx1_b : 0x3d556f175795e3990c33c3c210c38cb743b159f53cec0b4cf711794f9847b32f MUL
+dx1 = dx1_2 dx1_3 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+dcx_1 = cx : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
+dcx = dcx_1 vx : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+dcy_1 = cy : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
+dcy = dcy_1 vy : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

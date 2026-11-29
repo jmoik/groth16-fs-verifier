@@ -7,9 +7,10 @@
 //! at least the bound of everything it subtracts; every intermediate value is
 //! then nonnegative and congruent to the intended field element.
 //!
-//! The compiler tracks the stack symbolically. A value's last use moves it
-//! (`OP_SWAP`, `OP_ROT`, `OP_ROLL`) instead of copying it, and the program ends
-//! with exactly its outputs, in order, where its inputs were.
+//! The stack code is not made here. [`Program::listing`] writes the program as
+//! `gsr schedule` reads it, one opcode per operation, and the stack code that
+//! `tools/schedule.py` finds for it with `gsr schedule` is kept in `schedules/`
+//! and read back with [`assemble`].
 
 use std::collections::BTreeMap;
 
@@ -55,6 +56,8 @@ pub(crate) struct Program {
     /// terms' floors minus its negative terms' bounds.
     floors: Vec<BigUint>,
     ops: Vec<Sop>,
+    /// Names for the listing; unnamed values are `v<n>`.
+    names: Vec<Option<String>>,
 }
 
 /// Push a canonical unsigned little-endian number with the shortest encoding.
@@ -72,7 +75,7 @@ pub(crate) fn push_number(out: &mut Vec<u8>, value: &BigUint) {
             out.push(len as u8);
             out.extend(&bytes);
         }
-        len => panic!("constant of {len} bytes is too long for this compiler"),
+        len => panic!("constant of {len} bytes is too long for one push"),
     }
 }
 
@@ -91,6 +94,15 @@ impl Program {
             Term::Lin(a) => self.floors[a.0].clone(),
             Term::MulConst(a, c) => &self.floors[a.0] * c,
             Term::Const(c) => c.clone(),
+        }
+    }
+
+    /// Name values for the listing, by names separated by spaces.
+    pub(crate) fn name(&mut self, values: &[V], names: &str) {
+        let names: Vec<&str> = names.split_whitespace().collect();
+        assert_eq!(values.len(), names.len());
+        for (value, name) in values.iter().zip(names) {
+            self.names[value.0].get_or_insert_with(|| name.to_string());
         }
     }
 
@@ -118,6 +130,7 @@ impl Program {
             Self {
                 inputs,
                 floors: vec![BigUint::zero(); bounds.len()],
+                names: vec![None; bounds.len()],
                 bounds,
                 ops: Vec::new(),
             },
@@ -132,7 +145,7 @@ impl Program {
         out
     }
 
-    /// Every value modulo `p` for the given inputs: what the compiled script
+    /// Every value modulo `p` for the given inputs: what the script
     /// computes, up to the multiples of `p` it leaves in unreduced values.
     pub(crate) fn eval(&self, inputs: &[BigUint]) -> Vec<BigUint> {
         assert_eq!(inputs.len(), self.inputs);
@@ -168,6 +181,7 @@ impl Program {
         let out = V(self.bounds.len());
         self.bounds.push(bound);
         self.floors.push(floor);
+        self.names.push(None);
         self.ops.push(Sop {
             out,
             terms,
@@ -224,6 +238,7 @@ impl Program {
             bounds: self.bounds[..self.inputs].to_vec(),
             floors: self.floors[..self.inputs].to_vec(),
             ops: Vec::with_capacity(self.ops.len()),
+            names: self.names[..self.inputs].to_vec(),
         };
         for op in &self.ops {
             let reduce = op.reduce && (op.pinned || uses[op.out.0] != 1);
@@ -252,272 +267,133 @@ impl Program {
         uses
     }
 
-    /// Compile the program so that it ends with `outputs`, deepest first, in
-    /// place of its inputs. If no dead value is left, inputs that are also
-    /// outputs stay where they are and only the outputs that are out of order
-    /// are rolled to the top; otherwise the outputs are parked on the altstack
-    /// while everything else is dropped.
-    pub(crate) fn compile(&self, outputs: &[V]) -> Vec<u8> {
+    /// The program as `gsr schedule` reads it: `in` and `out`, then one line
+    /// per opcode, `result = operands : instructions`, with the constant an
+    /// opcode takes among its instructions. Inputs that are neither read nor
+    /// moved are left out at the bottom.
+    pub(crate) fn listing(&self, outputs: &[V]) -> String {
         let program = self.without_single_use_reductions(outputs);
-        let mut compiler = Compiler::new(&program, outputs);
-        for op in &program.ops {
-            compiler.sop(op);
-        }
-        compiler.arrange_in_place();
-        compiler.out
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Slot {
-    Val(V),
-    Tmp,
-}
-
-struct Compiler<'a> {
-    outputs: &'a [V],
-    uses_left: Vec<usize>,
-    stack: Vec<Slot>,
-    out: Vec<u8>,
-    /// `(opcode, depth, end)` of the last `<depth> OP_PICK/OP_ROLL` emitted.
-    last: Option<(u8, usize, usize)>,
-}
-
-impl<'a> Compiler<'a> {
-    fn new(program: &'a Program, outputs: &'a [V]) -> Self {
-        let mut uses_left = program.uses();
-        for output in outputs {
-            // Outputs stay in place until the final arrangement.
-            uses_left[output.0] = usize::MAX / 2;
-        }
-        Self {
-            outputs,
-            uses_left,
-            stack: (0..program.inputs).map(|i| Slot::Val(V(i))).collect(),
-            out: Vec::new(),
-            last: None,
-        }
-    }
-
-    fn depth(&self, value: V) -> usize {
-        let position = self
-            .stack
-            .iter()
-            .rposition(|slot| *slot == Slot::Val(value))
-            .unwrap_or_else(|| panic!("value {value:?} is not on the stack"));
-        self.stack.len() - 1 - position
-    }
-
-    /// `<depth> opcode`, where `3 PICK 3 PICK` becomes `OP_2OVER` and
-    /// `5 ROLL 5 ROLL` becomes `OP_2ROT`.
-    fn indexed(&mut self, opcode: u8, depth: usize) {
-        let pair = match (opcode, depth) {
-            (OP_PICK, 3) => Some(OP_2OVER),
-            (OP_ROLL, 5) => Some(OP_2ROT),
-            _ => None,
+        let mut names: Vec<String> =
+            (0..program.bounds.len()).map(|i| self.names[i].clone().unwrap_or(format!("v{i}"))).collect();
+        let number = |c: &BigUint| {
+            if *c <= BigUint::from(16u32) {
+                c.to_string()
+            } else {
+                format!("0x{}", field::item(c).iter().map(|b| format!("{b:02x}")).collect::<String>())
+            }
         };
-        if let Some(pair) = pair {
-            if self.last == Some((opcode, depth, self.out.len())) {
-                self.out.truncate(self.out.len() - 2);
-                self.out.push(pair);
-                self.last = None;
-                return;
+        let scale = |factor: u64| match factor {
+            1 => String::new(),
+            2 => "2MUL".to_string(),
+            _ => format!("{factor} MUL"),
+        };
+        let mut lines: Vec<String> = Vec::new();
+        for op in &program.ops {
+            let out = names[op.out.0].clone();
+            let load = |term: &Term| match term {
+                Term::Mul(a, b) if a == b => (names[a.0].clone(), "DUP MUL".to_string()),
+                Term::Mul(a, b) => (format!("{} {}", names[a.0], names[b.0]), "MUL".to_string()),
+                Term::Lin(a) => (names[a.0].clone(), String::new()),
+                Term::MulConst(a, c) => (names[a.0].clone(), format!("{} MUL", number(c))),
+                Term::Const(c) => (String::new(), number(c)),
+            };
+            // (result, operands, instructions); the last gives the sum
+            let mut steps: Vec<(String, String, String)> = Vec::new();
+            let mut emit = |operands: String, code: String| {
+                let result = format!("{out}_{}", steps.len() + 1);
+                steps.push((result.clone(), operands, code));
+                result
+            };
+            let mut groups: BTreeMap<(bool, u64), Vec<&Term>> = BTreeMap::new();
+            for (coef, term) in &op.terms {
+                groups.entry((*coef < 0, coef.unsigned_abs() / op.scale)).or_default().push(term);
             }
-        }
-        push_index(&mut self.out, depth);
-        self.out.push(opcode);
-        self.last = Some((opcode, depth, self.out.len()));
-    }
-
-    /// Move the item at `depth` to the top.
-    fn move_to_top(&mut self, depth: usize) {
-        match depth {
-            0 => {}
-            1 => self.out.push(OP_SWAP),
-            2 => self.out.push(OP_ROT),
-            _ => self.indexed(OP_ROLL, depth),
-        }
-        let position = self.stack.len() - 1 - depth;
-        let slot = self.stack.remove(position);
-        self.stack.push(slot);
-    }
-
-    /// Bring `value` to the top as a temporary, consuming `uses` of its uses:
-    /// a move when they are the last, a copy otherwise.
-    fn fetch(&mut self, value: V, uses: usize) {
-        let depth = self.depth(value);
-        assert!(self.uses_left[value.0] >= uses, "value {value:?} overused");
-        self.uses_left[value.0] -= uses;
-        if self.uses_left[value.0] == 0 {
-            self.move_to_top(depth);
-            *self.stack.last_mut().unwrap() = Slot::Tmp;
-        } else {
-            match depth {
-                0 => self.out.push(OP_DUP),
-                1 => self.out.push(OP_OVER),
-                _ => self.indexed(OP_PICK, depth),
-            }
-            self.stack.push(Slot::Tmp);
-        }
-    }
-
-    fn push_const(&mut self, value: &BigUint) {
-        push_number(&mut self.out, value);
-        self.stack.push(Slot::Tmp);
-    }
-
-    fn binary(&mut self, opcode: u8) {
-        self.out.push(opcode);
-        let b = self.stack.pop().unwrap();
-        let a = self.stack.pop().unwrap();
-        assert_eq!(
-            (a, b),
-            (Slot::Tmp, Slot::Tmp),
-            "binary operator needs two temporaries"
-        );
-        self.stack.push(Slot::Tmp);
-    }
-
-    /// Push one term's value.
-    fn term(&mut self, term: &Term) {
-        match term {
-            Term::Mul(a, b) if a == b => {
-                self.fetch(*a, 2);
-                self.out.push(OP_DUP);
-                self.stack.push(Slot::Tmp);
-                self.binary(OP_MUL);
-            }
-            Term::Mul(a, b) => {
-                self.fetch(*a, 1);
-                self.fetch(*b, 1);
-                self.binary(OP_MUL);
-            }
-            Term::Lin(a) => self.fetch(*a, 1),
-            Term::MulConst(a, c) => {
-                self.fetch(*a, 1);
-                self.push_const(c);
-                self.binary(OP_MUL);
-            }
-            Term::Const(c) => self.push_const(c),
-        }
-    }
-
-    fn scale(&mut self, factor: u64) {
-        match factor {
-            1 => {}
-            2 => self.out.push(OP_2MUL),
-            _ => {
-                self.push_const(&BigUint::from(factor));
-                self.binary(OP_MUL);
-            }
-        }
-    }
-
-    fn sop(&mut self, op: &Sop) {
-        // Group terms by sign and multiplier, so each multiplier is applied once.
-        let mut groups: BTreeMap<(bool, u64), Vec<&Term>> = BTreeMap::new();
-        for (coef, term) in &op.terms {
-            groups
-                .entry((*coef < 0, coef.unsigned_abs() / op.scale))
-                .or_default()
-                .push(term);
-        }
-        let mut have_acc = false;
-        if !op.bias.is_zero() {
-            self.push_const(&op.bias);
-            have_acc = true;
-        }
-        // Positive terms with multiplier 1 accumulate directly.
-        if let Some(terms) = groups.get(&(false, 1)) {
-            for term in terms {
-                self.term(term);
-                if have_acc {
-                    self.binary(OP_ADD);
-                }
-                have_acc = true;
-            }
-        }
-        for (&(negative, factor), terms) in &groups {
-            if (negative, factor) == (false, 1) {
-                continue;
-            }
-            if negative && factor == 1 {
+            let mut bias = (!op.bias.is_zero()).then(|| number(&op.bias));
+            let mut acc: Option<String> = None;
+            // The positive terms of multiplier 1 come first, as the bias starts them.
+            for ((negative, factor), terms) in groups {
+                let combine = if negative { "SUB" } else { "ADD" };
+                // The group's sum, scaled: a term of multiplier 1 enters directly.
+                let mut item: Option<String> = None;
                 for term in terms {
-                    self.term(term);
-                    self.binary(OP_SUB);
+                    let (operands, code) = load(term);
+                    if factor == 1 && !negative && acc.is_none() {
+                        let code = format!("{code} {}", bias.take().map(|b| b + " ADD").unwrap_or_default());
+                        let code = code.trim().to_string();
+                        acc = Some(if code.is_empty() { operands } else { emit(operands, code) });
+                        continue;
+                    }
+                    let value = if code.is_empty() { operands } else { emit(operands, code) };
+                    if factor == 1 {
+                        let sum = acc.take().unwrap_or_else(|| emit(String::new(), bias.take().expect("a bias")));
+                        acc = Some(emit(format!("{sum} {value}"), combine.to_string()));
+                    } else {
+                        item = Some(match item.take() {
+                            None => value,
+                            Some(sum) => emit(format!("{sum} {value}"), "ADD".to_string()),
+                        });
+                    }
                 }
-                continue;
-            }
-            for (index, term) in terms.iter().enumerate() {
-                self.term(term);
-                if index > 0 {
-                    self.binary(OP_ADD);
+                if let Some(sum) = item {
+                    let scaled = emit(sum, scale(factor));
+                    if acc.is_none() && (negative || bias.is_some()) {
+                        acc = Some(emit(String::new(), bias.take().expect("a bias")));
+                    }
+                    acc = Some(match acc.take() {
+                        None => scaled,
+                        Some(sum) => emit(format!("{sum} {scaled}"), combine.to_string()),
+                    });
                 }
             }
-            self.scale(factor);
-            if negative {
-                assert!(have_acc, "a negative group needs a bias");
-                self.binary(OP_SUB);
-            } else if have_acc {
-                self.binary(OP_ADD);
+            let mut tail = scale(op.scale);
+            if op.reduce {
+                tail = format!("{tail} {} MOD", number(&modulus())).trim().to_string();
             }
-            have_acc = true;
-        }
-        self.scale(op.scale);
-        if op.reduce {
-            self.push_const(&modulus());
-            self.binary(OP_MOD);
-        }
-        *self.stack.last_mut().unwrap() = Slot::Val(op.out);
-    }
-
-    /// Arrange the outputs without touching the longest prefix of them that
-    /// is already in order on the stack.
-    fn arrange_in_place(&mut self) {
-        let outputs = self.outputs;
-        let dead = self.stack.len() != outputs.len()
-            || self
-                .stack
-                .iter()
-                .any(|slot| !matches!(slot, Slot::Val(value) if outputs.contains(value)));
-        if dead {
-            return self.park_outputs();
-        }
-        let mut kept = 0;
-        for slot in &self.stack {
-            if kept < outputs.len() && *slot == Slot::Val(outputs[kept]) {
-                kept += 1;
+            match steps.last_mut() {
+                Some(last) if acc.as_ref() == Some(&last.0) => {
+                    last.2 = format!("{} {tail}", last.2).trim().to_string();
+                    last.0 = out;
+                }
+                _ if tail.is_empty() => {
+                    // a copy: the same value under another name
+                    names[op.out.0] = acc.expect("a term");
+                    continue;
+                }
+                _ => steps.push((out, acc.expect("a term"), tail)),
+            }
+            for (result, operands, code) in steps {
+                lines.push(format!("{result} = {operands} : {code}"));
             }
         }
-        for output in &outputs[kept..] {
-            let depth = self.depth(*output);
-            self.move_to_top(depth);
-        }
+        let uses = program.uses();
+        let untouched = (0..program.inputs.min(outputs.len()))
+            .take_while(|&k| outputs[k] == V(k) && uses[k] == 0)
+            .count();
+        let list = |values: &mut dyn Iterator<Item = V>| values.map(|v| names[v.0].clone()).collect::<Vec<_>>().join(" ");
+        format!(
+            "in {}\nout {}\n{}\n",
+            list(&mut (untouched..program.inputs).map(V)),
+            list(&mut outputs[untouched..].iter().copied()),
+            lines.join("\n")
+        )
     }
+}
 
-    /// Park the outputs on the altstack, drop everything else, and bring the
-    /// outputs back.
-    fn park_outputs(&mut self) {
-        let outputs = self.outputs;
-        for output in outputs.iter().rev() {
-            let depth = self.depth(*output);
-            self.move_to_top(depth);
-            self.out.push(OP_TOALTSTACK);
-            self.stack.pop();
-        }
-        while self.stack.len() >= 2 {
-            self.out.push(OP_2DROP);
-            self.stack.truncate(self.stack.len() - 2);
-        }
-        if !self.stack.is_empty() {
-            self.out.push(OP_DROP);
-            self.stack.pop();
-        }
-        for output in outputs {
-            self.out.push(OP_FROMALTSTACK);
-            self.stack.push(Slot::Val(*output));
+/// The script of a schedule as `gsr schedule --asm` writes it: opcode names,
+/// decimal numbers and `0x…` data, each pushed as written.
+pub(crate) fn assemble(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(hex) = word.strip_prefix("0x") {
+            let data: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+            push_number(&mut out, &BigUint::from_bytes_le(&data));
+        } else if let Ok(n) = word.parse::<u64>() {
+            push_number(&mut out, &BigUint::from(n));
+        } else {
+            out.push(opcode(word).unwrap_or_else(|| panic!("unknown opcode {word}")));
         }
     }
+    out
 }
 
 fn gcd(a: u64, b: u64) -> u64 {

@@ -1,0 +1,12 @@
+# comb_first, run 65 times
+in cx cy ex ey
+out cx cy ex n1 d1 d2 dd n3
+n1 = ey cy : SUB
+d1 = ex cx : SUB
+d2 = d1 : DUP MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v7_1 = cx : 2MUL
+v7 = ex v7_1 : ADD
+dd_1 = n1 : DUP MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+dd_2 = v7 d2 : MUL
+dd = dd_1 dd_2 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+n3 = d1 dd : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

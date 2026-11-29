@@ -15,7 +15,7 @@ use crate::residue::residue_witness;
 use crate::program::{Program, V};
 use crate::script::{
     comb_first_program, comb_second_program, inverse_program, Fragments, Key, Op, PairProgram, PsiProgram,
-    tangent_scale, Schedule, BITS, BLOCK, COMB_ITEMS, FIXED, PAIR_INPUTS, PAIR_T, ROWS, T_REGION,
+    Schedule, BITS, BLOCK, COMB_ITEMS, FIXED, PAIR_INPUTS, PAIR_T, ROWS, T_REGION,
 };
 
 /// `IC0 + input IC1`.
@@ -168,7 +168,6 @@ fn step_inverses(
     program: &(Program, Vec<V>),
     pairs: &[Pair],
     comb: Option<&BigUint>,
-    chord: bool,
 ) -> Option<(BigUint, Vec<BigUint>, BigUint)> {
     let base = 3 * BLOCK + 2;
     let count = base + if comb.is_some() { COMB_ITEMS + 2 } else { 1 };
@@ -180,19 +179,14 @@ fn step_inverses(
     if let Some(comb) = comb {
         inputs[count - 2] = comb.clone();
     }
-    // With h = 1, the program's check is the product of the denominators. A
-    // tangent step without a comb round takes h = (3/2) / (n0 n1 n2).
+    // With h = 1, the program's check is the product of the denominators.
     inputs[count - 1] = BigUint::one();
     let first = run(program, &inputs);
     let check = &first[count + 2];
     if check.is_zero() {
         return None;
     }
-    let h = if comb.is_none() && !chord {
-        invert(check) * tangent_scale() % p()
-    } else {
-        invert(check)
-    };
+    let h = invert(check);
     inputs[count - 1] = h.clone();
     let out = run(program, &inputs);
     Some((h, out[count - 1..count + 2].to_vec(), out[count - 2].clone()))
@@ -251,22 +245,21 @@ pub(crate) fn prove(
         *value = poly::reduce(&poly::mul(value, factor));
     };
     let mut comb = Comb::new(&key, input);
-    let inverse = inverse_program(false, true);
-    let inverse_nc = [inverse_program(false, false), inverse_program(true, false)];
+    let inverse = [inverse_program(false), inverse_program(true)];
     let mut walk = |pairs: &mut Vec<Pair>,
                     hints: &mut Vec<Vec<u8>>,
                     current: &mut Poly,
                     value: &mut Poly,
                     fragment: &[PairProgram; 3],
                     chord: bool| {
-        let (hint, inverses) = if !chord && comb.column > 0 {
+        let (hint, inverses) = if !chord {
             let denominator = comb.first()[COMB_ITEMS].clone();
-            let (hint, inverses, comb_inverse) = step_inverses(&inverse, pairs, Some(&denominator), chord)
+            let (hint, inverses, comb_inverse) = step_inverses(&inverse[0], pairs, Some(&denominator))
                 .expect("a walk of a point of order r has no exceptional step");
             comb.round(&comb_inverse);
             (hint, inverses)
         } else {
-            let (hint, inverses, _) = step_inverses(&inverse_nc[chord as usize], pairs, None, chord)
+            let (hint, inverses, _) = step_inverses(&inverse[1], pairs, None)
                 .expect("a walk of a point of order r has no exceptional step");
             (hint, inverses)
         };

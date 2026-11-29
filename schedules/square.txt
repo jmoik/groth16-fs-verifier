@@ -1,0 +1,5 @@
+# square, run 65 times
+in pp pm
+out pp_ pm_
+pp_ = pp : DUP MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+pm_ = pm : DUP MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

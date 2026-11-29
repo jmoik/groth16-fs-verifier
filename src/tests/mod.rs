@@ -1,5 +1,6 @@
 //! End-to-end tests on Bitcoin Core's interpreter. Every test that runs a
-//! script needs `BITCOIN_UTIL` (see the README).
+//! script needs `BITCOIN_UTIL`, and `schedules_are_current` needs `gsr` (on
+//! the path or as `GSR`; see the README).
 
 mod evalscript;
 mod fixtures;
@@ -19,9 +20,9 @@ use crate::poly::{self, Poly};
 use crate::opcodes::{OP_DROP, OP_EQUALVERIFY, OP_PICK};
 use crate::program::push_number;
 use crate::residue::residue_witness;
-use crate::script::{Op, Schedule, BITS};
+use crate::script::{scheduled, Op, Schedule};
 use crate::witness::prove;
-use crate::{fold_input, labelled_script, verifier_script, vk_x, witness};
+use crate::{fold_input, labelled_script, listings, verifier_script, vk_x, witness};
 
 const BUDGET: u64 = 1_000_000_000;
 const FINAL_IDENTITY_FAILS: &str =
@@ -317,8 +318,8 @@ fn challenges_follow_the_transcript() {
     assert_eq!(error.as_deref(), Some(CLEANSTACK_FAILS));
 }
 
-/// A wrong step inverse fails its own step's check, in a tangent step with a
-/// comb round, in one without, and in a chord step.
+/// A wrong step inverse fails its own step's check, in a tangent step and in
+/// a chord step.
 #[test]
 fn wrong_step_inverse_rejects() {
     let (vk, proof, digest) = sp1();
@@ -333,9 +334,9 @@ fn wrong_step_inverse_rejects() {
     let steps: Vec<&Op> = (schedule.ops.iter())
         .filter(|op| matches!(op, Op::Double | Op::Add(_) | Op::PostAdd(_)))
         .collect();
-    let tangents: Vec<usize> = (0..steps.len()).filter(|&step| matches!(steps[step], Op::Double)).collect();
+    let tangent = (0..steps.len()).find(|&step| matches!(steps[step], Op::Double)).unwrap();
     let chord = (0..steps.len()).find(|&step| !matches!(steps[step], Op::Double)).unwrap();
-    for step in [tangents[0], tangents[BITS], chord] {
+    for step in [tangent, chord] {
         let mut stack = honest.stack.clone();
         stack[inverses[step]][0] ^= 1;
         assert_eq!(failing_index(&vk, &stack), Some(checks[step]));
@@ -441,5 +442,30 @@ fn breakdown() {
     assert_eq!(before, eval(&script, &witness.stack, BUDGET).varops);
     for (label, varops) in totals {
         println!("varops\t{label}\t{varops}");
+    }
+}
+
+/// Every listing in `schedules/` is the program the code builds now, and the
+/// stack code the script runs for it computes it (`gsr schedule --verify`).
+/// With `GROTH16_LISTINGS=1` the listings are written instead.
+#[test]
+fn schedules_are_current() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/schedules");
+    let write = std::env::var("GROTH16_LISTINGS").as_deref() == Ok("1");
+    let gsr = std::env::var("GSR").unwrap_or_else(|_| "gsr".into());
+    for (name, text) in listings() {
+        let path = format!("{dir}/{name}.txt");
+        if write {
+            std::fs::write(&path, &text).unwrap();
+            continue;
+        }
+        let stale = format!("{name}: write the listings with GROTH16_LISTINGS=1, then run tools/schedule.py search {name}");
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(text.as_str()), "{stale}");
+        let code = std::env::temp_dir().join(format!("groth16-{name}-{}.hex", std::process::id()));
+        std::fs::write(&code, evalscript::hex(&scheduled(&name))).unwrap();
+        let verify = std::process::Command::new(&gsr).args(["schedule", &path, "--verify"]).arg(&code).output();
+        std::fs::remove_file(&code).unwrap();
+        let verify = verify.expect("gsr: put it on the path or set GSR");
+        assert!(verify.status.success(), "{stale}: {}", String::from_utf8_lossy(&verify.stderr));
     }
 }
