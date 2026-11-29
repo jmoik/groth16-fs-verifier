@@ -270,7 +270,7 @@ def window(values, toks, before, after):
 
 def solve(text, cost_mode='bytes'):
     try:
-        p = subprocess.run([GSR, 'schedule', '/dev/stdin', '--asm', '--beam', '300', '--cost', cost_mode], input=text,
+        p = subprocess.run([GSR, 'schedule', '/dev/stdin', '--asm', '--beam', '600', '--cost', cost_mode], input=text,
                            capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return None
@@ -388,6 +388,8 @@ def chord_prefix(listing):
     toks = tokens(open(os.path.join(DIR, 'double0.asm')).read())
     states = values.run(toks, values.ins)
     cut = max(i for i, t in enumerate(toks, 1) if t[1] in BINARY | UNARY and states[i][0][-1] in own)
+    while cut < len(toks) and states[cut][1]:
+        cut += 1
     label = {v: n for n, v in name.items()}
     listing.outs = [label[v] for v in states[cut][0]]
     needed, ops = set(listing.outs), []
@@ -415,6 +417,9 @@ def search(selected, seconds):
         if any(name == f'{b}{k}' for b in PAIRS for k in (1, 2)) or name.startswith('add_minus'):
             continue
         listing, suffix = chord_prefix(Listing(name)) if name == 'add_plus0' else (Listing(name), [])
+        base = name[:-1] if name[:-1] in PAIRS else None
+        if base:
+            listing.runs *= 3
         path = os.path.join(DIR, name + '.asm')
         start = tokens(open(path).read()) if not suffix and os.path.exists(path) and check(name)[0] else plain(listing)
         values = Values(listing.ins)
@@ -427,7 +432,6 @@ def search(selected, seconds):
         ok, msg = check(name)
         assert ok, f'{name}: {msg}'
         print(f'{name}: {before:,.0f} -> {best[0]:,.0f} ({msg})', flush=True)
-        base = name[:-1] if name[:-1] in PAIRS else None
         if base:
             for pair in (1, 2):
                 open(os.path.join(DIR, f'{base}{pair}.asm'), 'w').write(pair_copy(base, pair) + '\n')
