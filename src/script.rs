@@ -525,12 +525,11 @@ fn comb_constants(vk: &VerifyingKey<Bn254>) -> (Vec<[BigUint; 2]>, [BigUint; 2])
 // ---------------------------------------------------------------------------
 // Setup and final checks.
 
-/// On-curve residues. Inputs: `B (4), A (2), C (2), vk_x (2)` and the comb
-/// data; outputs: the inputs, then `yB^2 - xB^3` (two limbs), `yA^2 - xA^3`,
-/// `yC^2 - xC^3`.
+/// On-curve residues. Inputs: `B (4), A (2), C (2)`; outputs: the inputs, then
+/// `yB^2 - xB^3` (two limbs), `yA^2 - xA^3`, `yC^2 - xC^3`.
 fn curve_program() -> (Program, Vec<V>) {
-    let (mut program, inputs) = bounded(10 + COMB_DATA, &[]);
-    program.name(&inputs, &format!("bx0 bx1 by0 by1 ax ay cx cy vx vy {}", comb_data_names()));
+    let (mut program, inputs) = bounded(8, &[]);
+    program.name(&inputs, "bx0 bx1 by0 by1 ax ay cx cy");
     let (bx, by) = ((inputs[0], inputs[1]), (inputs[2], inputs[3]));
     let bx2 = fp2_sum(&mut program, vec![fp2_mul(bx, bx, 1)], true);
     let b = fp2_sum(&mut program, vec![fp2_mul(by, by, 1), fp2_mul(bx2, bx, -1)], true);
@@ -552,26 +551,15 @@ fn copy(program: &mut Program, value: V) -> V {
     program.sop(vec![(1, Term::Lin(value))], false)
 }
 
-/// Build the loop state. Inputs: `z, z^2, Q(z^2), rho, gc (6), B (4), A (2),
-/// C (2), vk_x (2)`, the comb data and the key's constants `gamma (4),
-/// delta (4)` and the class of `e(alpha, beta)`'s Miller value (6). Outputs:
-/// `vk_x`, the comb data, `RHS`, then the state described above, with the
-/// blocks in the order gamma (at `vk_x`), delta (at `C`), `B` (at `-A`).
-fn setup_program() -> (Program, Vec<V>) {
-    let (mut program, inputs) = bounded(20 + COMB_DATA + KEY_ITEMS, &[]);
-    let key_names = "gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1 ab0 ab1 ab2 ab3 ab4 ab5";
-    let witness_names = "z z2 qz rho gc0 gc1 gc2 gc3 gc4 gc5 bx0 bx1 by0 by1 ax ay cx cy vx vy";
-    program.name(&inputs, &format!("{witness_names} {} {key_names}", comb_data_names()));
-    let key = &inputs[20 + COMB_DATA..];
-    let (gamma, delta, alpha_beta) = (&key[..4], &key[4..8], &key[8..]);
+/// First phase of setup: powers of `z`, `RHS = z (u^2 + 1) Q(z^2)`, `Cp/Cm`,
+/// and the tower coordinates of `gc`. Inputs: `z, z^2, Q(z^2), rho, gc (6),
+/// B (4), A (2), C (2), vx, vy`.
+fn setup_front_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(20, &[]);
+    program.name(&inputs, "z z2 qz rho gc0 gc1 gc2 gc3 gc4 gc5 bx0 bx1 by0 by1 ax ay cx cy vx vy");
     let (z, z2, quotient, rho) = (inputs[0], inputs[1], inputs[2], inputs[3]);
     let gc = &inputs[4..10];
-    let b = &inputs[10..14];
-    let (ax, ay, cx, cy, vx, vy) = (
-        inputs[14], inputs[15], inputs[16], inputs[17], inputs[18], inputs[19],
-    );
 
-    // powers[k] = z^(2k + 2)
     let z4 = program.sop_pinned(vec![(1, Term::Mul(z2, z2))]);
     let z6 = program.sop_pinned(vec![(1, Term::Mul(z2, z4))]);
     let z8 = program.sop_pinned(vec![(1, Term::Mul(z4, z4))]);
@@ -580,16 +568,11 @@ fn setup_program() -> (Program, Vec<V>) {
     let z3 = program.sop_pinned(vec![(1, Term::Mul(z, z2))]);
     let u = program.sop_pinned(vec![(1, Term::Lin(z6)), (-1, Term::Const(BigUint::from(9u32)))]);
     let uz3 = program.sop_pinned(vec![(1, Term::Mul(u, z3))]);
-    // RHS = z P12(z) Q(z^2)
-    let modulus_at_z = program.sop_pinned(vec![
-        (1, Term::Mul(z6, z6)),
-        (-18, Term::Lin(z6)),
-        (1, Term::Const(BigUint::from(82u32))),
-    ]);
+    // P12(z) = (z^6 - 9)^2 + 1 = u^2 + 1; RHS = z P12(z) Q(z^2).
+    let modulus_at_z = program.sop_pinned(vec![(1, Term::Mul(u, u)), (1, Term::Const(BigUint::one()))]);
     let scaled = program.sop_pinned(vec![(1, Term::Mul(z, modulus_at_z))]);
     let rhs = program.sop_pinned(vec![(1, Term::Mul(scaled, quotient))]);
 
-    // The residue witness's class at z^2, and c, conj(c) at z.
     let mut terms = vec![(1, Term::Lin(gc[0]))];
     for k in 1..6 {
         terms.push((1, Term::Mul(gc[k], powers[k - 1])));
@@ -597,61 +580,94 @@ fn setup_program() -> (Program, Vec<V>) {
     let gc_value = program.sop_pinned(terms);
     let c_plus = program.sop_pinned(vec![(1, Term::Lin(gc_value)), (1, Term::Lin(z))]);
     let c_minus = program.sop_pinned(vec![(1, Term::Lin(gc_value)), (-1, Term::Lin(z))]);
+    let z3_biased = program.sop(vec![(1, Term::Lin(z3)), (1, Term::Const(p()))], false);
 
-    // Tower coordinates a_k = (gc_k + 9 gc_{k+3}) + gc_{k+3} u of the class.
-    let tower: Vec<Fp2V> = (0..3)
-        .map(|k| {
-            (
-                program.sop(vec![(1, Term::Lin(gc[k])), (9, Term::Lin(gc[k + 3]))], false),
-                gc[k + 3],
-            )
-        })
-        .collect();
-    // The tower coordinates of the class of c^(p^n): the Frobenius maps the
-    // coordinate a_k of a class to frobenius_class_constant(n, k) a_k^(p^n).
-    // c^(p^3) is c^(p^2) mapped once more, since the p^2 constants lie in Fp.
-    let frobenius_map = |program: &mut Program, (a0, a1): Fp2V, n: u32, k: usize| -> Fp2V {
-        let sign = if n % 2 == 1 { -1 } else { 1 };
-        let c = field::frobenius_class_constant(n, k);
-        let mut re = Vec::new();
-        let mut im = Vec::new();
-        if !c[0].is_zero() {
-            re.push((1, Term::MulConst(a0, c[0].clone())));
-            im.push((sign, Term::MulConst(a1, c[0].clone())));
-        }
-        if !c[1].is_zero() {
-            re.push((-sign, Term::MulConst(a1, c[1].clone())));
-            im.push((1, Term::MulConst(a0, c[1].clone())));
-        }
-        (program.sop_pinned(re), program.sop_pinned(im))
-    };
-    let first: Vec<Fp2V> = (0..3).map(|k| frobenius_map(&mut program, tower[k], 1, k)).collect();
-    let second: Vec<Fp2V> = (0..3).map(|k| frobenius_map(&mut program, tower[k], 2, k)).collect();
-    let third: Vec<Fp2V> = (0..3).map(|k| frobenius_map(&mut program, second[k], 1, k)).collect();
-    // H_n = h_n(z^2) for the class h_n + w of c^(p^n).
-    let frobenius: Vec<V> = [first, second, third]
+    // Reduced tower coordinates a_k = (gc_k + 9 gc_{k+3}) + gc_{k+3} u.
+    let mut tower = Vec::with_capacity(6);
+    for k in 0..3 {
+        tower.push(program.sop_pinned(vec![(1, Term::Lin(gc[k])), (9, Term::Lin(gc[k + 3]))]));
+        tower.push(gc[k + 3]);
+    }
+    let mut outputs = vec![rhs, rho, z, z2, z4, z6, z8, z10, c_plus, c_minus, z3_biased, uz3];
+    outputs.extend(&inputs[10..20]);
+    outputs.extend([copy(&mut program, z2), copy(&mut program, z4), u]);
+    outputs.extend(tower);
+    program.name(
+        &outputs[..12],
+        "rhs rho z z2 z4 z6 z8 z10 cp cm z3 uz3",
+    );
+    (program, outputs)
+}
+
+/// Apply one Frobenius step `a -> b = frob1(a)` to the tower coordinates of a
+/// class and evaluate `h(z^2)`. Run three times for `c^p, c^(p^2), c^(p^3)`.
+/// Inputs: `z2, z4, u, a00, a01, a10, a11, a20, a21`.
+/// Outputs: `h, z2, z4, u, b00, b01, b10, b11, b20, b21`.
+fn frob1_eval_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(9, &[]);
+    program.name(&inputs, "z2 z4 u a00 a01 a10 a11 a20 a21");
+    let (z2, z4, u) = (inputs[0], inputs[1], inputs[2]);
+    let powers = [z2, z4];
+    let mut next = Vec::with_capacity(3);
+    for k in 0..3 {
+        let (a0, a1) = (inputs[3 + 2 * k], inputs[3 + 2 * k + 1]);
+        let c = field::frobenius_class_constant(1, k);
+        let re = program.sop_pinned(vec![
+            (1, Term::MulConst(a0, c[0].clone())),
+            (1, Term::MulConst(a1, c[1].clone())),
+        ]);
+        let im = program.sop_pinned(vec![
+            (-1, Term::MulConst(a1, c[0].clone())),
+            (1, Term::MulConst(a0, c[1].clone())),
+        ]);
+        next.push((re, im));
+    }
+    let eval_terms = next
         .iter()
-        .map(|coordinates| {
-            let terms = coordinates
-                .iter()
-                .enumerate()
-                .map(|(k, &(re, im))| {
-                    let coordinate = program.sop_pinned(vec![(1, Term::Lin(re)), (1, Term::Mul(im, u))]);
-                    match k {
-                        0 => (1, Term::Lin(coordinate)),
-                        _ => (1, Term::Mul(coordinate, powers[k - 1])),
-                    }
-                })
-                .collect();
-            program.sop_pinned(terms)
+        .enumerate()
+        .map(|(k, &(re, im))| {
+            let coord = program.sop_pinned(vec![(1, Term::Lin(re)), (1, Term::Mul(im, u))]);
+            match k {
+                0 => (1, Term::Lin(coord)),
+                _ => (1, Term::Mul(coord, powers[k - 1])),
+            }
         })
         .collect();
+    let h = program.sop_pinned(eval_terms);
+    program.name(&[h], "h");
+    let mut outputs = vec![h, z2, z4, u];
+    for (re, im) in next {
+        outputs.extend([re, im]);
+    }
+    (program, outputs)
+}
+
+/// Second phase of setup: tail factors and the three pair blocks.
+/// Inputs: `z, z2, z4, z6, z8, z10, cp, cm, z3, uz3, B (4), A (2), C (2),
+/// vx, vy, h1, h2, h3, u, gamma (4), delta (4), alpha_beta (6)`.
+fn setup_back_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(24 + KEY_ITEMS, &[8]);
+    let key_names = "gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1 ab0 ab1 ab2 ab3 ab4 ab5";
+    program.name(
+        &inputs,
+        &format!("z z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 u {key_names}"),
+    );
+    let (z, z2, z4, z6, z8, z10, cp, cm, z3_biased, uz3) = (
+        inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], inputs[6], inputs[7], inputs[8], inputs[9],
+    );
+    let powers = [z2, z4, z6, z8, z10];
+    let b = &inputs[10..14];
+    let (ax, ay, cx, cy, vx, vy) = (inputs[14], inputs[15], inputs[16], inputs[17], inputs[18], inputs[19]);
+    let frobenius = [inputs[20], inputs[21], inputs[22]];
+    let u = inputs[23];
+    let key = &inputs[24..];
+    let (gamma, delta, alpha_beta) = (&key[..4], &key[4..8], &key[8..]);
+
     let mut terms = vec![(1, Term::Lin(alpha_beta[0]))];
     for k in 1..6 {
         terms.push((1, Term::Mul(powers[k - 1], alpha_beta[k])));
     }
     let fixed = program.sop_pinned(terms);
-    // Tail factor (K + w) conj(c^p) c^(p^2) conj(c^(p^3)) at z and -z.
     let tail = |program: &mut Program, at_z: i64| -> V {
         let mut acc = program.sop_pinned(vec![(1, Term::Lin(fixed)), (at_z, Term::Lin(z))]);
         for (value, sign) in frobenius.iter().zip([-1i64, 1, -1]) {
@@ -663,11 +679,7 @@ fn setup_program() -> (Program, Vec<V>) {
     let tail_plus = tail(&mut program, 1);
     let tail_minus = tail(&mut program, -1);
 
-    let z3_biased = program.sop(vec![(1, Term::Lin(z3)), (1, Term::Const(p()))], false);
-    let mut outputs = inputs[18..20 + COMB_DATA].to_vec();
-    outputs.extend([
-        rhs, rho, z, z2, z4, z6, z8, z10, c_plus, c_minus, tail_plus, tail_minus, z3_biased, uz3,
-    ]);
+    let mut outputs = vec![z, z2, z4, z6, z8, z10, cp, cm, tail_plus, tail_minus, z3_biased, uz3];
     let mut points = Vec::new();
     let mut block = |program: &mut Program, x: V, y: V, q: [V; 4], t: [V; 4]| {
         let xz = program.sop_pinned(vec![(1, Term::Mul(x, z))]);
@@ -678,7 +690,6 @@ fn setup_program() -> (Program, Vec<V>) {
     };
     let claimed_y = program.sop(vec![(1, Term::Lin(vy)), (1, Term::Const(y_bias()))], false);
     let cy = program.sop(vec![(1, Term::Lin(cy)), (1, Term::Const(y_bias()))], false);
-    // Each base Q is stored with its x-coordinate negated, so that chords add it.
     let negate =
         |program: &mut Program, v: V| program.sop(vec![(1, Term::Const(p())), (-1, Term::Lin(v))], false);
     for (point, x, y) in [(gamma, vx, claimed_y), (delta, cx, cy)] {
@@ -696,9 +707,9 @@ fn setup_program() -> (Program, Vec<V>) {
     let t = [b[0], b[1], copy(&mut program, b[2]), copy(&mut program, b[3])];
     block(&mut program, ax, negated, q, t);
     outputs.extend(points);
-    outputs.push(copy(&mut program, c_minus));
-    outputs.push(copy(&mut program, c_plus));
-    program.name(&outputs[2 + COMB_DATA..], &format!("rhs {}", state_names()));
+    outputs.push(copy(&mut program, cm));
+    outputs.push(copy(&mut program, cp));
+    program.name(&outputs[8..], &format!("tp tm z3 uz3 {} pp pm", pair_names()));
     (program, outputs)
 }
 
@@ -899,9 +910,10 @@ macro_rules! schedules {
 /// The stack code `tools/schedule.py` found for each program with `gsr
 /// schedule`. The test `schedules_are_current` verifies it.
 const SCHEDULES: &[(&str, &str)] = schedules!(
-    "curve", "setup", "square", "residue_plus", "residue_minus", "tail", "group_end", "comb_first",
-    "comb_second", "inverse_tangent", "inverse_chord", "psi", "final", "double0", "double1",
-    "double2", "add_plus0", "add_plus1", "add_plus2", "add_minus0", "add_minus1", "add_minus2",
+    "curve", "setup_front", "frob1_eval", "setup_back", "square", "residue_plus", "residue_minus", "tail",
+    "group_end", "comb_first", "comb_second", "inverse_tangent", "inverse_chord", "psi", "final",
+    "double0", "double1", "double2", "add_plus0", "add_plus1", "add_plus2", "add_minus0", "add_minus1",
+    "add_minus2",
 );
 
 /// Every program of the script by the name of its schedule, with its listing:
@@ -913,7 +925,9 @@ pub fn listings() -> Vec<(String, String)> {
     let adds = |sign: i8| count(Op::Add(sign)) + count(Op::PostAdd(sign));
     let mut all: Vec<(String, (Program, Vec<V>), usize)> = vec![
         ("curve".into(), curve_program(), 1),
-        ("setup".into(), setup_program(), 1),
+        ("setup_front".into(), setup_front_program(), 1),
+        ("frob1_eval".into(), frob1_eval_program(), 3),
+        ("setup_back".into(), setup_back_program(), 1),
         ("square".into(), square_program(), count(Op::Square)),
         ("residue_plus".into(), factor_program([1, 0]), count(Op::Residue(1))),
         ("residue_minus".into(), factor_program([0, 1]), count(Op::Residue(-1))),
@@ -1094,6 +1108,13 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         }
     });
     // [z, z^2, Q, rho, gc, B, A, C, input, vk_x]
+    s.part("curve checks", |out| {
+        out.extend([OP_TOALTSTACK; 3]);
+        out.extend(scheduled("curve"));
+        out.extend([OP_3, OP_EQUALVERIFY, OP_3, OP_EQUALVERIFY]);
+        out.extend([OP_NOT, OP_VERIFY, OP_3, OP_EQUALVERIFY]);
+        out.extend([OP_FROMALTSTACK; 3]);
+    });
     s.part("public input and comb table", |out| {
         comb_data(out, &key);
         // The accumulator and the comb accumulator, on top of the hints.
@@ -1101,16 +1122,28 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         push_number(out, &key.start[1]);
         out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
     });
-    s.part("curve checks", |out| {
-        out.extend(scheduled("curve"));
-        out.extend([OP_3, OP_EQUALVERIFY, OP_3, OP_EQUALVERIFY]);
-        out.extend([OP_NOT, OP_VERIFY, OP_3, OP_EQUALVERIFY]);
-    });
     s.part("setup", |out| {
+        // Move [z, z^2, Q, rho, gc(6), B(4), A(2), C(2)] above [vx, vy, comb_data(18)],
+        // and copy vx, vy on top so setup never touches comb_data.
+        for _ in 0..18 {
+            push_index(out, 17 + 2 + COMB_DATA);
+            out.push(OP_ROLL);
+        }
+        push_index(out, 17 + 2 + COMB_DATA);
+        out.push(OP_PICK);
+        push_index(out, 17 + 2 + COMB_DATA);
+        out.push(OP_PICK);
+        out.extend(scheduled("setup_front"));
+        let frob1 = scheduled("frob1_eval");
+        for _ in 0..3 {
+            out.extend(&frob1);
+        }
+        // Drop third(6) and duplicate (z2, z4), keeping u on top.
+        out.extend([OP_2DROP, OP_2DROP, OP_2DROP, OP_ROT, OP_DROP, OP_SWAP, OP_DROP]);
         for constant in key.gamma.iter().chain(&key.delta).chain(&key.alpha_beta) {
             push_number(out, constant);
         }
-        out.extend(scheduled("setup"));
+        out.extend(scheduled("setup_back"));
     });
 
     let square = scheduled("square");
