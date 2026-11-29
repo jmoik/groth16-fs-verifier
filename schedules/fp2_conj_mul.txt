@@ -1,0 +1,9 @@
+# fp2_conj_mul, run 21 times
+in a0 a1 c0 c1
+out re im
+re_1 = a0 c0 : MUL
+re_2 = a1 c1 : MUL
+re = re_1 re_2 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+im_1 = a0 c1 : MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+im_2 = a1 c0 : MUL
+im = im_1 im_2 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

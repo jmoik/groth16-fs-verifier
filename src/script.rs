@@ -382,7 +382,6 @@ fn psi_terms(point: [Fp2V; 2]) -> [Terms; 2] {
 /// `qx0, qx1, qy0, qy1`.
 pub(crate) struct PsiProgram {
     pub(crate) program: Program,
-    outputs: Vec<V>,
     pub(crate) image: [V; 4],
 }
 
@@ -394,11 +393,7 @@ fn psi_program() -> PsiProgram {
     let y = fp2_sum(&mut program, vec![ty], true);
     let image = [x.0, x.1, y.0, y.1];
     program.name(&image, "qx0_ qx1_ qy0_ qy1_");
-    PsiProgram {
-        program,
-        outputs: image.to_vec(),
-        image,
-    }
+    PsiProgram { program, image }
 }
 
 /// `P+ <- P+^2, P- <- P-^2` (unreduced; the immediately following `double0` reduces).
@@ -638,33 +633,30 @@ fn setup_front_program() -> (Program, Vec<V>) {
     (program, outputs)
 }
 
-/// Apply one Frobenius step `a -> b = frob1(a)` to the tower coordinates of a
-/// class and evaluate `h(z^2)`. Run three times for `c^p, c^(p^2), c^(p^3)`.
-/// Inputs: `z2, z4, u, a00, a01, a10, a11, a20, a21`.
+/// `conj(a) * c = (a0 c0 + a1 c1) + (a0 c1 - a1 c0) u` modulo `p`.
+/// Shared by `frob1` (9 calls) and `psi` (12 calls).
+/// Inputs: `a0, a1, c0, c1`. Outputs: `re, im`.
+fn fp2_conj_mul_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(4, &[]);
+    program.name(&inputs, "a0 a1 c0 c1");
+    let (a0, a1, c0, c1) = (inputs[0], inputs[1], inputs[2], inputs[3]);
+    let re = program.sop_pinned(vec![(1, Term::Mul(a0, c0)), (1, Term::Mul(a1, c1))]);
+    let im = program.sop_pinned(vec![(1, Term::Mul(a0, c1)), (-1, Term::Mul(a1, c0))]);
+    program.name(&[re, im], "re im");
+    (program, vec![re, im])
+}
+
+/// Evaluate tower coordinates `b0, b1, b2` at `(z^2, z^4, u)` and tuck `h` below them.
+/// Inputs: `z2, z4, u, b00, b01, b10, b11, b20, b21`.
 /// Outputs: `h, z2, z4, u, b00, b01, b10, b11, b20, b21`.
-fn frob1_eval_program() -> (Program, Vec<V>) {
+fn eval_tower_program() -> (Program, Vec<V>) {
     let (mut program, inputs) = bounded(9, &[]);
-    program.name(&inputs, "z2 z4 u a00 a01 a10 a11 a20 a21");
+    program.name(&inputs, "z2 z4 u b00 b01 b10 b11 b20 b21");
     let (z2, z4, u) = (inputs[0], inputs[1], inputs[2]);
     let powers = [z2, z4];
-    let mut next = Vec::with_capacity(3);
-    for k in 0..3 {
-        let (a0, a1) = (inputs[3 + 2 * k], inputs[3 + 2 * k + 1]);
-        let c = field::frobenius_class_constant(1, k);
-        let re = program.sop_pinned(vec![
-            (1, Term::MulConst(a0, c[0].clone())),
-            (1, Term::MulConst(a1, c[1].clone())),
-        ]);
-        let im = program.sop_pinned(vec![
-            (-1, Term::MulConst(a1, c[0].clone())),
-            (1, Term::MulConst(a0, c[1].clone())),
-        ]);
-        next.push((re, im));
-    }
-    let eval_terms = next
-        .iter()
-        .enumerate()
-        .map(|(k, &(re, im))| {
+    let terms = (0..3)
+        .map(|k| {
+            let (re, im) = (inputs[3 + 2 * k], inputs[3 + 2 * k + 1]);
             let coord = program.sop_pinned(vec![(1, Term::Lin(re)), (1, Term::Mul(im, u))]);
             match k {
                 0 => (1, Term::Lin(coord)),
@@ -672,51 +664,65 @@ fn frob1_eval_program() -> (Program, Vec<V>) {
             }
         })
         .collect();
-    let h = program.sop_pinned(eval_terms);
+    let h = program.sop_pinned(terms);
     program.name(&[h], "h");
-    let mut outputs = vec![h, z2, z4, u];
-    for (re, im) in next {
-        outputs.extend([re, im]);
-    }
+    let mut outputs = vec![h];
+    outputs.extend(&inputs);
     (program, outputs)
 }
 
-/// Second phase of setup: tail factors and the three pair blocks.
-/// Inputs: `z, z2, z4, z6, z8, z10, cp, cm, z3, uz3, B (4), A (2), C (2),
-/// vx, vy, h1, h2, h3, u, gamma (4), delta (4), alpha_beta (6)`.
-fn setup_back_program() -> (Program, Vec<V>) {
-    let (mut program, inputs) = bounded(24 + KEY_ITEMS, &[8]);
-    let key_names = "gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1 ab0 ab1 ab2 ab3 ab4 ab5";
+/// Evaluate `alpha_beta(z^2)` on top of the setup stack.
+fn eval_ab_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(28, &[7]);
     program.name(
         &inputs,
-        &format!("z z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 u {key_names}"),
+        "z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 ab0 ab1 ab2 ab3 ab4 ab5",
+    );
+    let powers = &inputs[0..5];
+    let ab = &inputs[22..28];
+    let mut terms = vec![(1, Term::Lin(ab[0]))];
+    for k in 1..6 {
+        terms.push((1, Term::Mul(powers[k - 1], ab[k])));
+    }
+    let fixed = program.sop_pinned(terms);
+    program.name(&[fixed], "fixed");
+    let mut outputs = inputs[..22].to_vec();
+    outputs.push(fixed);
+    (program, outputs)
+}
+
+/// One half of the tail factor: `(fixed + s)(h1 - s)(h2 + s)(h3 - s) mod p`.
+/// Called with `s = z` for `TP` and `s = p - z` for `TM`.
+fn tail_half_program() -> (Program, Vec<V>) {
+    let p = p();
+    let (mut program, inputs) = Program::with_bounds(vec![&p - 1u32, &p - 1u32, &p - 1u32, &p - 1u32, p]);
+    program.name(&inputs, "h1 h2 h3 fixed s");
+    let (h1, h2, h3, fixed, s) = (inputs[0], inputs[1], inputs[2], inputs[3], inputs[4]);
+    let f0 = program.sop_pinned(vec![(1, Term::Lin(fixed)), (1, Term::Lin(s))]);
+    let f1 = program.sop(vec![(1, Term::Lin(h1)), (-1, Term::Lin(s))], false);
+    let a1 = program.sop_pinned(vec![(1, Term::Mul(f0, f1))]);
+    let f2 = program.sop(vec![(1, Term::Lin(h2)), (1, Term::Lin(s))], false);
+    let a2 = program.sop_pinned(vec![(1, Term::Mul(a1, f2))]);
+    let f3 = program.sop(vec![(1, Term::Lin(h3)), (-1, Term::Lin(s))], false);
+    let out = program.sop_pinned(vec![(1, Term::Mul(a2, f3))]);
+    program.name(&[out], "val");
+    (program, vec![h1, h2, h3, fixed, out])
+}
+
+/// Final phase of setup: build the three pair blocks and initial running products.
+fn setup_blocks_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(31, &[8]);
+    program.name(
+        &inputs,
+        "z z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy tm tp u gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1",
     );
     let (z, z2, z4, z6, z8, z10, cp, cm, z3_biased, uz3) = (
         inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], inputs[6], inputs[7], inputs[8], inputs[9],
     );
-    let powers = [z2, z4, z6, z8, z10];
     let b = &inputs[10..14];
     let (ax, ay, cx, cy, vx, vy) = (inputs[14], inputs[15], inputs[16], inputs[17], inputs[18], inputs[19]);
-    let frobenius = [inputs[20], inputs[21], inputs[22]];
-    let u = inputs[23];
-    let key = &inputs[24..];
-    let (gamma, delta, alpha_beta) = (&key[..4], &key[4..8], &key[8..]);
-
-    let mut terms = vec![(1, Term::Lin(alpha_beta[0]))];
-    for k in 1..6 {
-        terms.push((1, Term::Mul(powers[k - 1], alpha_beta[k])));
-    }
-    let fixed = program.sop_pinned(terms);
-    let tail = |program: &mut Program, at_z: i64| -> V {
-        let mut acc = program.sop_pinned(vec![(1, Term::Lin(fixed)), (at_z, Term::Lin(z))]);
-        for (value, sign) in frobenius.iter().zip([-1i64, 1, -1]) {
-            let factor = program.sop(vec![(1, Term::Lin(*value)), (sign * at_z, Term::Lin(z))], false);
-            acc = program.sop_pinned(vec![(1, Term::Mul(acc, factor))]);
-        }
-        acc
-    };
-    let tail_plus = tail(&mut program, 1);
-    let tail_minus = tail(&mut program, -1);
+    let (tail_minus, tail_plus, u) = (inputs[20], inputs[21], inputs[22]);
+    let (gamma, delta) = (&inputs[23..27], &inputs[27..31]);
 
     let mut outputs = vec![z, z2, z4, z6, z8, z10, cp, cm, tail_plus, tail_minus, z3_biased, uz3];
     let mut points = Vec::new();
@@ -902,10 +908,6 @@ impl Schedule {
     }
 }
 
-/// The key's constants that the setup takes: `gamma (4), delta (4)` and the
-/// class of `e(alpha, beta)`'s Miller value (6).
-const KEY_ITEMS: usize = 14;
-
 /// Packed witness items between the quotient and the hints:
 /// `gc (1 item of 6)`, `B+A (1 item of 6)`, `C (1 item of 2)`, the public input,
 /// and `vk_x (2)`.
@@ -957,10 +959,10 @@ macro_rules! schedules {
 /// The stack code `tools/schedule.py` found for each program with `gsr
 /// schedule`. The test `schedules_are_current` verifies it.
 const SCHEDULES: &[(&str, &str)] = schedules!(
-    "powers_z", "horner6", "curve", "setup_front", "frob1_eval", "setup_back", "square", "residue_plus",
-    "residue_minus", "tail", "group_end", "comb_first", "comb_second", "inverse_tangent", "inverse_chord",
-    "psi", "final", "double0", "double1", "double2", "add_plus0", "add_plus1", "add_plus2", "add_minus0",
-    "add_minus1", "add_minus2",
+    "powers_z", "horner6", "curve", "setup_front", "fp2_conj_mul", "eval_tower", "eval_ab", "tail_half",
+    "setup_blocks", "square", "residue_plus", "residue_minus", "tail", "group_end", "comb_first",
+    "comb_second", "inverse_tangent", "inverse_chord", "final", "double0", "double1", "double2",
+    "add_plus0", "add_plus1", "add_plus2", "add_minus0", "add_minus1", "add_minus2",
 );
 
 /// Every program of the script by the name of its schedule, with its listing:
@@ -975,8 +977,11 @@ pub fn listings() -> Vec<(String, String)> {
         ("horner6".into(), horner6_program(), schedule.quotient / 6),
         ("curve".into(), curve_program(), 1),
         ("setup_front".into(), setup_front_program(), 1),
-        ("frob1_eval".into(), frob1_eval_program(), 3),
-        ("setup_back".into(), setup_back_program(), 1),
+        ("fp2_conj_mul".into(), fp2_conj_mul_program(), 21),
+        ("eval_tower".into(), eval_tower_program(), 3),
+        ("eval_ab".into(), eval_ab_program(), 1),
+        ("tail_half".into(), tail_half_program(), 2),
+        ("setup_blocks".into(), setup_blocks_program(), 1),
         ("square".into(), square_program(), count(Op::Square)),
         ("residue_plus".into(), factor_program([1, 0], false), count(Op::Residue(1))),
         ("residue_minus".into(), factor_program([0, 1], false), count(Op::Residue(-1))),
@@ -988,8 +993,7 @@ pub fn listings() -> Vec<(String, String)> {
         ("inverse_chord".into(), inverse_program(true), adds(1) + adds(-1)),
         ("final".into(), final_program(), 1),
     ];
-    let Fragments { double, add: [plus, minus], psi } = Fragments::new();
-    all.push(("psi".into(), (psi.program, psi.outputs), 6));
+    let Fragments { double, add: [plus, minus], .. } = Fragments::new();
     let pairs = [("double", double, doubles), ("add_plus", plus, adds(1)), ("add_minus", minus, adds(-1))];
     for (name, programs, runs) in pairs {
         for (k, pair) in programs.into_iter().enumerate() {
@@ -1207,6 +1211,7 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         push_number(out, &key.start[1]);
         out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
     });
+    let fp2_conj_mul = scheduled("fp2_conj_mul");
     s.part("setup", |out| {
         // Move [z..z^10, Q, rho, gc(6), B(4), A(2), C(2)] (22 items) above
         // [vx, vy, comb_data(18)], and copy vx, vy on top.
@@ -1219,16 +1224,50 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         push_index(out, 21 + 2 + COMB_DATA);
         out.push(OP_PICK);
         out.extend(scheduled("setup_front"));
-        let frob1 = scheduled("frob1_eval");
+        let eval_tower = scheduled("eval_tower");
+        let frob_consts = [
+            field::frobenius_class_constant(1, 0),
+            field::frobenius_class_constant(1, 1),
+            field::frobenius_class_constant(1, 2),
+        ];
         for _ in 0..3 {
-            out.extend(&frob1);
+            // Map a2, a1, a0 -> b2, b1, b0 via shared fp2_conj_mul.
+            push_number(out, &frob_consts[2][0]);
+            push_number(out, &frob_consts[2][1]);
+            out.extend(&fp2_conj_mul);
+            out.extend([OP_TOALTSTACK, OP_TOALTSTACK]);
+            push_number(out, &frob_consts[1][0]);
+            push_number(out, &frob_consts[1][1]);
+            out.extend(&fp2_conj_mul);
+            out.extend([OP_TOALTSTACK, OP_TOALTSTACK]);
+            push_number(out, &frob_consts[0][0]);
+            push_number(out, &frob_consts[0][1]);
+            out.extend(&fp2_conj_mul);
+            out.extend([OP_FROMALTSTACK; 4]);
+            out.extend(&eval_tower);
         }
-        // Drop third(6) and duplicate (z2, z4), keeping u on top.
-        out.extend([OP_2DROP, OP_2DROP, OP_2DROP, OP_ROT, OP_DROP, OP_SWAP, OP_DROP]);
-        for constant in key.gamma.iter().chain(&key.delta).chain(&key.alpha_beta) {
+        // Drop third(6) and duplicate (z2, z4), save u on altstack.
+        out.extend([OP_2DROP, OP_2DROP, OP_2DROP, OP_ROT, OP_DROP, OP_SWAP, OP_DROP, OP_TOALTSTACK]);
+        for constant in &key.alpha_beta {
             push_number(out, constant);
         }
-        out.extend(scheduled("setup_back"));
+        out.extend(scheduled("eval_ab"));
+        let tail_half = scheduled("tail_half");
+        // TP = tail_half(..., z); save on altstack.
+        push_index(out, 23);
+        out.push(OP_PICK);
+        out.extend(&tail_half);
+        out.push(OP_TOALTSTACK);
+        // TM = tail_half(..., p - z); save on altstack, drop h1, h2, h3, fixed, pop tm, tp, u.
+        push_number(out, &p);
+        push_index(out, 24);
+        out.extend([OP_PICK, OP_SUB]);
+        out.extend(&tail_half);
+        out.extend([OP_TOALTSTACK, OP_2DROP, OP_2DROP, OP_FROMALTSTACK, OP_FROMALTSTACK, OP_FROMALTSTACK]);
+        for constant in key.gamma.iter().chain(&key.delta) {
+            push_number(out, constant);
+        }
+        out.extend(scheduled("setup_blocks"));
     });
 
     let square = scheduled("square");
@@ -1242,7 +1281,16 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
     let pairs = |name: &str| std::array::from_fn::<_, 3, _>(|pair| scheduled(&format!("{name}{pair}")));
     let double = pairs("double");
     let add = [pairs("add_plus"), pairs("add_minus")];
-    let psi = scheduled("psi");
+    let psi_consts = field::psi_constants();
+    let mut psi = Vec::new();
+    push_number(&mut psi, &psi_consts[1][0]);
+    push_number(&mut psi, &psi_consts[1][1]);
+    psi.extend(&fp2_conj_mul);
+    psi.push(OP_2SWAP);
+    push_number(&mut psi, &psi_consts[0][0]);
+    push_number(&mut psi, &psi_consts[0][1]);
+    psi.extend(&fp2_conj_mul);
+    psi.push(OP_2SWAP);
 
     // A tangent step starts with a comb round. Every step takes one hinted
     // inverse for the round and the three pairs; the derived inverses wait on

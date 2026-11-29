@@ -1,0 +1,13 @@
+# eval_ab, run 1 times
+in z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 ab0 ab1 ab2 ab3 ab4 ab5
+out z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 fixed
+fixed_1 = z2 ab1 : MUL
+fixed_2 = ab0 fixed_1 : ADD
+fixed_3 = z4 ab2 : MUL
+fixed_4 = fixed_2 fixed_3 : ADD
+fixed_5 = z6 ab3 : MUL
+fixed_6 = fixed_4 fixed_5 : ADD
+fixed_7 = z8 ab4 : MUL
+fixed_8 = fixed_6 fixed_7 : ADD
+fixed_9 = z10 ab5 : MUL
+fixed = fixed_8 fixed_9 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

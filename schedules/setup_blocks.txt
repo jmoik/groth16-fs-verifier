@@ -1,34 +1,6 @@
-# setup_back, run 1 times
-in z z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy h1 h2 h3 u gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1 ab0 ab1 ab2 ab3 ab4 ab5
+# setup_blocks, run 1 times
+in z z2 z4 z6 z8 z10 cp cm z3 uz3 bx0 bx1 by0 by1 ax ay cx cy vx vy tm tp u gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1
 out z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g gammay0 gammay1 xz_d uxz_d yp_d qx0_d qx1_d deltay0 deltay1 xz_b uxz_b yp_b qx0_b qx1_b by0 by1 gammax0 gammax1 gammay0 gammay1 deltax0 deltax1 deltay0 deltay1 bx0 bx1 by0 by1 cm cp
-v38_1 = z2 ab1 : MUL
-v38_2 = ab0 v38_1 : ADD
-v38_3 = z4 ab2 : MUL
-v38_4 = v38_2 v38_3 : ADD
-v38_5 = z6 ab3 : MUL
-v38_6 = v38_4 v38_5 : ADD
-v38_7 = z8 ab4 : MUL
-v38_8 = v38_6 v38_7 : ADD
-v38_9 = z10 ab5 : MUL
-v38 = v38_8 v38_9 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v39 = v38 z : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v40_1 = h1 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
-v40 = v40_1 z : SUB
-v41 = v39 v40 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v42 = h2 z : ADD
-v43 = v41 v42 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v44_1 = h3 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
-v44 = v44_1 z : SUB
-tp = v43 v44 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v46_1 = v38 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
-v46 = v46_1 z : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v47 = h1 z : ADD
-v48 = v46 v47 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v49_1 = h2 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
-v49 = v49_1 z : SUB
-v50 = v48 v49 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v51 = h3 z : ADD
-tm = v50 v51 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
 yp_g_1 =  : 0x8efaf9b02d1841781a95e3d022d5022fbbb002036d8ba070534063c2e59cc860
 yp_g = vy yp_g_1 : ADD
 yp_d_1 =  : 0x8efaf9b02d1841781a95e3d022d5022fbbb002036d8ba070534063c2e59cc860

@@ -12,6 +12,7 @@ pub const OP_FROMALTSTACK: u8 = 0x6c;
 pub const OP_2DROP: u8 = 0x6d;
 pub const OP_2OVER: u8 = 0x70;
 pub const OP_2ROT: u8 = 0x71;
+pub const OP_2SWAP: u8 = 0x72;
 pub const OP_DROP: u8 = 0x75;
 pub const OP_DUP: u8 = 0x76;
 pub const OP_NIP: u8 = 0x77;
