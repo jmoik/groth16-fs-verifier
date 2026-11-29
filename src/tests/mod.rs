@@ -20,7 +20,7 @@ use crate::poly::{self, Poly};
 use crate::opcodes::{OP_DROP, OP_EQUALVERIFY, OP_PICK};
 use crate::program::push_number;
 use crate::residue::residue_witness;
-use crate::script::{scheduled, Op, Schedule};
+use crate::script::{quotient_chunks, scheduled, Op, Schedule};
 use crate::witness::prove;
 use crate::{fold_input, labelled_script, listings, verifier_script, vk_x, witness};
 
@@ -70,9 +70,9 @@ fn failing_part(vk: &VerifyingKey<Bn254>, stack: &[Vec<u8>]) -> Option<&'static 
 /// The kind of every witness item, deepest first.
 fn item_kinds() -> Vec<&'static str> {
     let schedule = Schedule::new();
-    let mut kinds = vec!["quotient Q"; schedule.quotient];
-    kinds.extend(["residue class"; 6]);
-    kinds.extend(["proof A, B, C"; 8]);
+    let mut kinds = vec!["quotient Q"; quotient_chunks(schedule.quotient)];
+    kinds.push("residue class");
+    kinds.extend(["proof A, B, C"; 2]);
     kinds.push("public input");
     kinds.extend(["claimed vk_x"; 2]);
     for op in &schedule.ops {
@@ -304,11 +304,11 @@ fn challenges_follow_the_transcript() {
             state = Sha256::digest([&item[..], &state[..]].concat()).to_vec();
         }
     }
-    // After the challenges: z, z^2, Q(z^2), rho, then 17 items above them.
+    // After the challenges: z, z^2, z^4, z^6, z^8, z^10, Q(z^2), rho, then 17 items above them.
     let (script, parts) = labelled_script(&vk);
     let end = parts.iter().find(|part| part.label == "challenges").unwrap().end;
     let mut probe = script[..end].to_vec();
-    for (depth, value) in [(20u32, number(&state)), (17, rho.unwrap())] {
+    for (depth, value) in [(24u32, number(&state)), (17, rho.unwrap())] {
         push_number(&mut probe, &BigUint::from(depth));
         probe.push(OP_PICK);
         push_number(&mut probe, &value);

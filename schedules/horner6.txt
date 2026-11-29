@@ -1,0 +1,15 @@
+# horner6, run 12 times
+in z2 z4 z6 z8 z10 z12 acc c5 c4 c3 c2 c1 c0
+out z2 z4 z6 z8 z10 z12 acc_
+acc__1 = acc z12 : MUL
+acc__2 = c5 z10 : MUL
+acc__3 = acc__1 acc__2 : ADD
+acc__4 = c4 z8 : MUL
+acc__5 = acc__3 acc__4 : ADD
+acc__6 = c3 z6 : MUL
+acc__7 = acc__5 acc__6 : ADD
+acc__8 = c2 z4 : MUL
+acc__9 = acc__7 acc__8 : ADD
+acc__10 = c1 z2 : MUL
+acc__11 = acc__9 acc__10 : ADD
+acc_ = acc__11 c0 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

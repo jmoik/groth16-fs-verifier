@@ -554,20 +554,56 @@ fn copy(program: &mut Program, value: V) -> V {
     program.sop(vec![(1, Term::Lin(value))], false)
 }
 
-/// First phase of setup: powers of `z`, `RHS = z (u^2 + 1) Q(z^2)`, `Cp/Cm`,
-/// and the tower coordinates of `gc`. Inputs: `z, z^2, Q(z^2), rho, gc (6),
-/// B (4), A (2), C (2), vx, vy`.
-fn setup_front_program() -> (Program, Vec<V>) {
-    let (mut program, inputs) = bounded(20, &[]);
-    program.name(&inputs, "z z2 qz rho gc0 gc1 gc2 gc3 gc4 gc5 bx0 bx1 by0 by1 ax ay cx cy vx vy");
-    let (z, z2, quotient, rho) = (inputs[0], inputs[1], inputs[2], inputs[3]);
-    let gc = &inputs[4..10];
-
+/// Powers of `z` used by Horner evaluation of `Q` and by `setup`.
+/// Inputs: `z`. Outputs: `z, z^2, z^4, z^6, z^8, z^10, z^12`.
+fn powers_z_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(1, &[]);
+    program.name(&inputs, "z");
+    let z = inputs[0];
+    let z2 = program.sop_pinned(vec![(1, Term::Mul(z, z))]);
     let z4 = program.sop_pinned(vec![(1, Term::Mul(z2, z2))]);
     let z6 = program.sop_pinned(vec![(1, Term::Mul(z2, z4))]);
     let z8 = program.sop_pinned(vec![(1, Term::Mul(z4, z4))]);
     let z10 = program.sop_pinned(vec![(1, Term::Mul(z4, z6))]);
+    let z12 = program.sop_pinned(vec![(1, Term::Mul(z6, z6))]);
+    program.name(&[z2, z4, z6, z8, z10, z12], "z2 z4 z6 z8 z10 z12");
+    (program, vec![z, z2, z4, z6, z8, z10, z12])
+}
+
+/// Six-coefficient Horner step for `Q(z^2)` with one reduction modulo `p`.
+/// Inputs: `z^2, z^4, z^6, z^8, z^10, z^12, acc, c5, c4, c3, c2, c1, c0`.
+fn horner6_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(13, &[]);
+    program.name(&inputs, "z2 z4 z6 z8 z10 z12 acc c5 c4 c3 c2 c1 c0");
+    let (z2, z4, z6, z8, z10, z12, acc) = (
+        inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], inputs[6],
+    );
+    let c = &inputs[7..13];
+    let next = program.sop_pinned(vec![
+        (1, Term::Mul(acc, z12)),
+        (1, Term::Mul(c[0], z10)),
+        (1, Term::Mul(c[1], z8)),
+        (1, Term::Mul(c[2], z6)),
+        (1, Term::Mul(c[3], z4)),
+        (1, Term::Mul(c[4], z2)),
+        (1, Term::Lin(c[5])),
+    ]);
+    program.name(&[next], "acc_");
+    (program, vec![z2, z4, z6, z8, z10, z12, next])
+}
+
+/// First phase of setup: `RHS = z (u^2 + 1) Q(z^2)`, `Cp/Cm`, `z^3 + p`, `U z^3`,
+/// and the tower coordinates of `gc`. Inputs: `z, z^2, z^4, z^6, z^8, z^10,
+/// Q(z^2), rho, gc (6), B (4), A (2), C (2), vx, vy`.
+fn setup_front_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(24, &[]);
+    program.name(&inputs, "z z2 z4 z6 z8 z10 qz rho gc0 gc1 gc2 gc3 gc4 gc5 bx0 bx1 by0 by1 ax ay cx cy vx vy");
+    let (z, z2, z4, z6, z8, z10, quotient, rho) = (
+        inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], inputs[6], inputs[7],
+    );
     let powers = [z2, z4, z6, z8, z10];
+    let gc = &inputs[8..14];
+
     let z3 = program.sop_pinned(vec![(1, Term::Mul(z, z2))]);
     let u = program.sop_pinned(vec![(1, Term::Lin(z6)), (-1, Term::Const(BigUint::from(9u32)))]);
     let uz3 = program.sop_pinned(vec![(1, Term::Mul(u, z3))]);
@@ -592,7 +628,7 @@ fn setup_front_program() -> (Program, Vec<V>) {
         tower.push(gc[k + 3]);
     }
     let mut outputs = vec![rhs, rho, z, z2, z4, z6, z8, z10, c_plus, c_minus, z3_biased, uz3];
-    outputs.extend(&inputs[10..20]);
+    outputs.extend(&inputs[14..24]);
     outputs.extend([copy(&mut program, z2), copy(&mut program, z4), u]);
     outputs.extend(tower);
     program.name(
@@ -870,9 +906,17 @@ impl Schedule {
 /// class of `e(alpha, beta)`'s Miller value (6).
 const KEY_ITEMS: usize = 14;
 
-/// Witness items between the quotient and the hints:
-/// `gc (6), B (4), A (2), C (2)`, the public input and `vk_x (2)`.
-pub(crate) const PROOF_ITEMS: usize = 6 + 4 + 2 + 2 + 1 + 2;
+/// Packed witness items between the quotient and the hints:
+/// `gc (1 item of 6)`, `B+A (1 item of 6)`, `C (1 item of 2)`, the public input,
+/// and `vk_x (2)`.
+pub(crate) const PROOF_ITEMS: usize = 1 + 1 + 1 + 1 + 2;
+
+/// Number of packed witness items holding the quotient `Q`: one 2-limb top chunk
+/// and `quotient / 6` 6-limb chunks.
+pub(crate) fn quotient_chunks(quotient: usize) -> usize {
+    assert_eq!(quotient % 6, 2, "quotient length must be 2 mod 6");
+    1 + quotient / 6
+}
 
 // ---------------------------------------------------------------------------
 // Script.
@@ -913,10 +957,10 @@ macro_rules! schedules {
 /// The stack code `tools/schedule.py` found for each program with `gsr
 /// schedule`. The test `schedules_are_current` verifies it.
 const SCHEDULES: &[(&str, &str)] = schedules!(
-    "curve", "setup_front", "frob1_eval", "setup_back", "square", "residue_plus", "residue_minus", "tail",
-    "group_end", "comb_first", "comb_second", "inverse_tangent", "inverse_chord", "psi", "final",
-    "double0", "double1", "double2", "add_plus0", "add_plus1", "add_plus2", "add_minus0", "add_minus1",
-    "add_minus2",
+    "powers_z", "horner6", "curve", "setup_front", "frob1_eval", "setup_back", "square", "residue_plus",
+    "residue_minus", "tail", "group_end", "comb_first", "comb_second", "inverse_tangent", "inverse_chord",
+    "psi", "final", "double0", "double1", "double2", "add_plus0", "add_plus1", "add_plus2", "add_minus0",
+    "add_minus1", "add_minus2",
 );
 
 /// Every program of the script by the name of its schedule, with its listing:
@@ -927,6 +971,8 @@ pub fn listings() -> Vec<(String, String)> {
     let doubles = count(Op::Double);
     let adds = |sign: i8| count(Op::Add(sign)) + count(Op::PostAdd(sign));
     let mut all: Vec<(String, (Program, Vec<V>), usize)> = vec![
+        ("powers_z".into(), powers_z_program(), 1),
+        ("horner6".into(), horner6_program(), schedule.quotient / 6),
         ("curve".into(), curve_program(), 1),
         ("setup_front".into(), setup_front_program(), 1),
         ("frob1_eval".into(), frob1_eval_program(), 3),
@@ -1053,6 +1099,37 @@ pub fn verifier_script(vk: &VerifyingKey<Bn254>) -> Vec<u8> {
     labelled_script(vk).0
 }
 
+/// Split a packed 2-limb (64-byte) item into two 32-byte limbs.
+fn unpack2(out: &mut Vec<u8>) {
+    out.push(OP_DUP);
+    push_index(out, 32);
+    out.extend([OP_LEFT, OP_SWAP]);
+    push_index(out, 32);
+    out.push(OP_RIGHT);
+}
+
+/// Split a packed 3-limb (96-byte) item into three 32-byte limbs.
+fn unpack3(out: &mut Vec<u8>) {
+    out.push(OP_DUP);
+    push_index(out, 32);
+    out.extend([OP_LEFT, OP_SWAP]);
+    push_index(out, 64);
+    out.push(OP_RIGHT);
+    unpack2(out);
+}
+
+/// Split a packed 6-limb (192-byte) item into six 32-byte limbs via binary split.
+fn unpack6(out: &mut Vec<u8>) {
+    out.push(OP_DUP);
+    push_index(out, 96);
+    out.extend([OP_LEFT, OP_SWAP]);
+    push_index(out, 96);
+    out.extend([OP_RIGHT, OP_TOALTSTACK]);
+    unpack3(out);
+    out.push(OP_FROMALTSTACK);
+    unpack3(out);
+}
+
 /// [`verifier_script`] with its parts labelled.
 pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
     let key = Key::new(vk);
@@ -1074,43 +1151,44 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             }
         }
         out.extend([OP_DUP, OP_TOALTSTACK]);
-        for _ in 0..schedule.quotient {
+        for _ in 0..quotient_chunks(schedule.quotient) {
             out.extend(absorb);
         }
     });
-    // z, z^2, then Q(z^2) by Horner from the altstack, then rho.
+    // z, z^2..z^10, then Q(z^2) by 6-coeff Horner from packed chunks, then rho.
     s.part("challenges", |out| {
         push_number(out, &p);
         out.push(OP_MOD);
-        out.extend([OP_DUP, OP_DUP, OP_MUL]);
-        push_number(out, &p);
-        out.push(OP_MOD);
-        // Two coefficients per reduction: acc z^4 + q z^2 + q'.
-        out.extend([OP_DUP, OP_DUP, OP_MUL]);
-        push_number(out, &p);
-        out.push(OP_MOD);
+        out.extend(scheduled("powers_z"));
+        // Top 2 coefficients of Q: acc = q_{top} z^2 + q_{top-1} mod p.
         out.push(OP_FROMALTSTACK);
-        let steps = schedule.quotient - 1;
-        for _ in 0..steps / 2 {
-            out.extend([OP_OVER, OP_MUL, OP_FROMALTSTACK, OP_3, OP_PICK, OP_MUL, OP_ADD]);
-            out.extend([OP_FROMALTSTACK, OP_ADD]);
-            push_number(out, &p);
-            out.push(OP_MOD);
-        }
-        out.push(OP_NIP);
-        if steps % 2 == 1 {
-            out.extend([OP_OVER, OP_MUL, OP_FROMALTSTACK, OP_ADD]);
-            push_number(out, &p);
-            out.push(OP_MOD);
-        }
-        out.push(OP_FROMALTSTACK);
+        unpack2(out);
+        out.push(OP_SWAP);
+        push_index(out, 7);
+        out.extend([OP_PICK, OP_MUL, OP_ADD]);
         push_number(out, &p);
         out.push(OP_MOD);
-        for _ in 0..PROOF_ITEMS {
+        let horner6 = scheduled("horner6");
+        for _ in 0..schedule.quotient / 6 {
             out.push(OP_FROMALTSTACK);
+            unpack6(out);
+            out.extend(&horner6);
         }
+        // Drop z^12 under Q(z^2).
+        out.push(OP_NIP);
+        out.push(OP_FROMALTSTACK);
+        push_number(out, &p);
+        out.push(OP_MOD);
+        // Unpack gc (6), B+A (6), C (2), then pop input and vk_x (2).
+        out.push(OP_FROMALTSTACK);
+        unpack6(out);
+        out.push(OP_FROMALTSTACK);
+        unpack6(out);
+        out.push(OP_FROMALTSTACK);
+        unpack2(out);
+        out.extend([OP_FROMALTSTACK; 3]);
     });
-    // [z, z^2, Q, rho, gc, B, A, C, input, vk_x]
+    // [z, z^2, z^4, z^6, z^8, z^10, Q, rho, gc, B, A, C, input, vk_x]
     s.part("curve checks", |out| {
         out.extend([OP_TOALTSTACK; 3]);
         out.extend(scheduled("curve"));
@@ -1126,15 +1204,15 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
     });
     s.part("setup", |out| {
-        // Move [z, z^2, Q, rho, gc(6), B(4), A(2), C(2)] above [vx, vy, comb_data(18)],
-        // and copy vx, vy on top so setup never touches comb_data.
-        for _ in 0..18 {
-            push_index(out, 17 + 2 + COMB_DATA);
+        // Move [z..z^10, Q, rho, gc(6), B(4), A(2), C(2)] (22 items) above
+        // [vx, vy, comb_data(18)], and copy vx, vy on top.
+        for _ in 0..22 {
+            push_index(out, 21 + 2 + COMB_DATA);
             out.push(OP_ROLL);
         }
-        push_index(out, 17 + 2 + COMB_DATA);
+        push_index(out, 21 + 2 + COMB_DATA);
         out.push(OP_PICK);
-        push_index(out, 17 + 2 + COMB_DATA);
+        push_index(out, 21 + 2 + COMB_DATA);
         out.push(OP_PICK);
         out.extend(scheduled("setup_front"));
         let frob1 = scheduled("frob1_eval");
@@ -1223,13 +1301,7 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             Op::GroupEnd => s.part("group boundaries", |out| {
                 // The six class coefficients arrive as one item of 32-byte limbs.
                 out.extend([OP_FROMALTSTACK; 4]);
-                for limb in 1..6 {
-                    out.push(OP_DUP);
-                    push_index(out, 32);
-                    out.extend([OP_LEFT, OP_SWAP]);
-                    push_index(out, 32 * (6 - limb));
-                    out.push(OP_RIGHT);
-                }
+                unpack6(out);
                 out.extend(&group_end);
                 out.extend([OP_TOALTSTACK; 3]);
             }),

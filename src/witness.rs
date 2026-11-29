@@ -195,6 +195,17 @@ fn absorb(state: &mut Vec<u8>, item: &[u8]) {
     *state = hash.finalize().to_vec();
 }
 
+fn pack_limbs(limbs: &[BigUint]) -> Vec<u8> {
+    limbs
+        .iter()
+        .flat_map(|c| {
+            let mut bytes = c.to_bytes_le();
+            bytes.resize(32, 0);
+            bytes
+        })
+        .collect()
+}
+
 /// The witness for `input`. `residue` overrides the residue witness `c` (a
 /// false statement has none), and `claimed` the `vk_x` the spender claims and
 /// the `gamma` walk uses; the comb still runs on `input`. `last_class`
@@ -334,11 +345,18 @@ pub(crate) fn prove(
             .all(Zero::is_zero)
     });
 
-    let mut stack: Vec<Vec<u8>> = gc.iter().map(item).collect();
-    stack.extend(g2(&proof.b).iter().map(item));
-    stack.extend(g1(&proof.a).iter().map(item));
-    stack.extend(g1(&proof.c).iter().map(item));
-    stack.push(item(input));
+    let b_coords = g2(&proof.b);
+    let a_coords = g1(&proof.a);
+    let c_coords = g1(&proof.c);
+    let mut ba = Vec::with_capacity(6);
+    ba.extend_from_slice(&b_coords);
+    ba.extend_from_slice(&a_coords);
+    let mut stack: Vec<Vec<u8>> = vec![
+        pack_limbs(&gc),
+        pack_limbs(&ba),
+        pack_limbs(&c_coords),
+        item(input),
+    ];
     stack.extend(g1(&vkx).iter().map(item));
     stack.extend(hints);
     let mut state = Vec::new();
@@ -369,7 +387,12 @@ pub(crate) fn prove(
     assert!(coefficients.len() <= schedule.quotient);
     coefficients.resize(schedule.quotient, BigUint::zero());
 
-    let mut witness: Vec<Vec<u8>> = coefficients.iter().rev().map(item).collect();
+    let rev: Vec<BigUint> = coefficients.into_iter().rev().collect();
+    let mut witness: Vec<Vec<u8>> = Vec::with_capacity(1 + rev.len() / 6 + stack.len());
+    witness.push(pack_limbs(&rev[..2]));
+    for chunk in rev[2..].chunks_exact(6) {
+        witness.push(pack_limbs(chunk));
+    }
     witness.extend(stack);
     Witness {
         stack: witness,
