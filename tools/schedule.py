@@ -235,7 +235,7 @@ def window(values, toks, before, after):
                 ops.append((st[-1], t[1], args))
         else:
             values.step(st, alt, t)
-    if not 1 <= len(ops) <= 40:
+    if not 1 <= len(ops) <= 45:
         return None
     small = iter(range(16, 0, -1))
     wide = iter(range(17, 128))
@@ -270,7 +270,7 @@ def window(values, toks, before, after):
 
 def solve(text, cost_mode='bytes'):
     try:
-        p = subprocess.run([GSR, 'schedule', '/dev/stdin', '--asm', '--beam', '600', '--cost', cost_mode], input=text,
+        p = subprocess.run([GSR, 'schedule', '/dev/stdin', '--asm', '--beam', '1000', '--cost', cost_mode], input=text,
                            capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return None
@@ -298,12 +298,12 @@ def improve(listing, toks, seconds, seed):
     best = cost(values, toks, values.ins, (), per_byte)
     seen, stale, end = set(), 0, time.time() + seconds
     with cf.ThreadPoolExecutor(os.cpu_count()) as pool:
-        while time.time() < end and stale < 8:
+        while time.time() < end and stale < 12:
             states = values.run(toks, values.ins)
             pos = rng.randrange(0, min(25, len(toks)))
             cuts = [(0, pos)] if pos else []
             while pos < len(toks):
-                n = rng.randrange(14, 50)
+                n = rng.randrange(14, 65)
                 cuts.append((pos, min(len(toks), pos + n)))
                 pos += n
             jobs = []

@@ -338,9 +338,12 @@ pub(crate) fn inverse_program(chord: bool) -> (Program, Vec<V>) {
     }
     let n3 = inputs[count - 2];
     let n012 = program.sop(vec![(1, Term::Mul(n01, norms[2]))], true);
-    // h = 1 / (2 n0 n1 n2 n3), so 2 h n012 = 1 / n3 and 3 h n3 = (3/2) / (n0 n1 n2).
-    let comb_inverse = program.sop_pinned(vec![(2, Term::Mul(h, n012))]);
-    let u = program.sop_pinned(vec![(3, Term::Mul(h, n3))]);
+    // h = 1 / (2 n0 n1 n2 n3), so (2 h) n012 = 1 / n3 and (3 h) n3 = (3/2) / (n0 n1 n2).
+    // Scaling h before multiplying keeps 2h and 3h at 32 bytes instead of 96/64 bytes.
+    let h2 = program.sop(vec![(2, Term::Lin(h))], false);
+    let h3 = program.sop(vec![(1, Term::Lin(h2)), (1, Term::Lin(h))], false);
+    let comb_inverse = program.sop_pinned(vec![(1, Term::Mul(h2, n012))]);
+    let u = program.sop_pinned(vec![(1, Term::Mul(h3, n3))]);
     let t = program.sop_pinned(vec![(1, Term::Mul(u, norms[2]))]);
     let i0 = program.sop_pinned(vec![(1, Term::Mul(t, norms[1]))]);
     let i1 = program.sop_pinned(vec![(1, Term::Mul(t, norms[0]))]);
@@ -404,15 +407,17 @@ pub(crate) fn comb_second_program() -> (Program, Vec<V>) {
     let i1 = program.sop(vec![(1, Term::Mul(i, big_d))], true);
     let i2 = program.sop(vec![(1, Term::Mul(i, d1))], true);
     let l1 = program.sop_pinned(vec![(1, Term::Mul(n1, i1))]);
-    let w = program.sop(vec![(1, Term::Mul(y, d2))], true);
+    let y2 = program.sop(vec![(2, Term::Lin(y))], false);
+    let w = program.sop(vec![(1, Term::Mul(y2, d2))], true);
     // k = -(l1 + l2), so x3 = l2^2 - l1^2 + ex = k (2 l1 + k) + ex and
-    // y3 = l2 (x - x3) - y = (l1 + k)(x3 - x) - y.
-    let k = program.sop_pinned(vec![(2, Term::Mul(w, i2))]);
+    // y3 = l2 (x - x3) - y = (l1 + k)(x3 - x) + (p - y).
+    let k = program.sop_pinned(vec![(1, Term::Mul(w, i2))]);
     let s = program.sop(vec![(2, Term::Lin(l1)), (1, Term::Lin(k))], false);
     let x3 = program.sop_pinned(vec![(1, Term::Mul(k, s)), (1, Term::Lin(ex))]);
     let a = program.sop(vec![(1, Term::Lin(l1)), (1, Term::Lin(k))], false);
     let dx = program.sop(vec![(1, Term::Lin(x3)), (-1, Term::Lin(x))], false);
-    let y3 = program.sop_pinned(vec![(1, Term::Mul(a, dx)), (-1, Term::Lin(y))]);
+    let neg_y = program.sop(vec![(1, Term::Const(p())), (-1, Term::Lin(y))], false);
+    let y3 = program.sop_pinned(vec![(1, Term::Mul(a, dx)), (1, Term::Lin(neg_y))]);
     program.name(&[x3, y3], "cx_ cy_");
     let mut outputs = inputs[COMB_ITEMS + 1..].to_vec();
     outputs.extend([x3, y3]);
