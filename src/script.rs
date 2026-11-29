@@ -43,7 +43,7 @@ use crate::poly;
 use crate::program::{assemble, fp2_lin, fp2_mul, fp2_mul_conj, fp2_sum, push_index, push_number, Fp2V, Program, Term, Terms, V};
 
 pub(crate) const C_LEN: usize = 13;
-pub(crate) const BLOCK: usize = 11;
+pub(crate) const BLOCK: usize = 14;
 pub(crate) const STATE: usize = C_LEN + 3 * BLOCK + 2;
 
 /// A program whose inputs are below `p`, except those in `wide`, which are
@@ -62,6 +62,12 @@ fn bounded(inputs: usize, wide: &[usize]) -> (Program, Vec<V>) {
 /// The pair items: each walk's read-only items, then the current points, the
 /// one stepped next first.
 fn pair_names() -> String {
+    let fixed = ["g", "d", "b"].map(|w| format!("xz_{w} uxz_{w} yp_{w} qx0_{w} qx1_{w} qy0_{w} qy1_{w} k0_{w} k1_{w} yq_{w}"));
+    format!("{} x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3", fixed.join(" "))
+}
+
+/// The pair items before `block_k` appends `k0, k1, yq` to each block.
+fn base_pair_names() -> String {
     let fixed = ["g", "d", "b"].map(|w| format!("xz_{w} uxz_{w} yp_{w} qx0_{w} qx1_{w} qy0_{w} qy1_{w}"));
     format!("{} x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3", fixed.join(" "))
 }
@@ -71,49 +77,37 @@ fn state_names() -> String {
     format!("rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 {} pp pm", pair_names())
 }
 
-/// The comb data: the packed rows, the table (entry 0 on top) and the mask.
-fn comb_data_names() -> String {
-    let table: String = (0..ENTRIES).rev().map(|e| format!("e{e}x e{e}y ")).collect();
-    format!("m {table}mask")
-}
-
 // ---------------------------------------------------------------------------
 // Walk steps.
 
 /// A walk step on the top pair block. Program inputs, deepest first:
 /// `z^3, U z^3`, the three walks' read-only items, the three current points,
-/// `P+, P-, inv`, where `inv` is the inverse of the block's entry in the
-/// step's [`inverse_program`].
+/// `P+, P-`, (for chord steps `dx0, dx1`), and `inv`.
 pub(crate) struct PairProgram {
     pub(crate) program: Program,
     outputs: Vec<V>,
-    /// The line `yP - slope xP w + c0 w^3`: `slope.0, slope.1, c0.0, c0.1`.
-    pub(crate) line: [V; 4],
+    pub(crate) slope: [V; 2],
+    /// Constant term `c0 = l x - y` when computed inside the program (tangent steps).
+    pub(crate) c0: Option<[V; 2]>,
     pub(crate) next: [V; 4],
-    /// The inputs that hold the walk's base `Q` and its inverse.
+    /// The inputs that hold the walk's base `Q`, optional `dx = xT - xQ`, and `inv`.
     pub(crate) q: [V; 4],
+    pub(crate) dx: Option<[V; 2]>,
     pub(crate) inv: V,
 }
 
-/// Read-only items of a block: `xP z, U xP z, yP, Q (4)`.
+/// Read-only items of a block: `xP z, U xP z, yP, Q (4), K0, K1, YQ`.
 pub(crate) const FIXED: usize = BLOCK - 4;
 /// The pair items: the read-only items of the three pairs, then their
 /// current points `T` (4 each), the deepest `T` next to be stepped.
 pub(crate) const T_REGION: usize = 3 * FIXED;
-/// Program inputs: `z^3, U z^3`, the pair items, `P+, P-, inv`.
+/// Program inputs for a tangent step: `z^3, U z^3`, the pair items, `P+, P-, inv`.
 pub(crate) const PAIR_INPUTS: usize = 2 + 3 * BLOCK + 2 + 1;
 /// Index of the stepped walk's current point `T`.
 pub(crate) const PAIR_T: usize = 2 + T_REGION;
 
-/// An affine walk step `T <- T + T'` with slope `numerator / denominator`,
-/// where `numerator * conj(denominator)` is `quotient` and `inv` is the
-/// inverse of the denominator's norm (times 3/2 for a tangent). `others` is
-/// `-xT - xT'`. The running product is multiplied by the line at `z` and `-z`.
-fn pair_program(
-    pair: usize,
-    quotient: impl Fn(&mut Program, [Fp2V; 2], [Fp2V; 2]) -> Fp2V,
-    others: impl Fn([Fp2V; 2], [Fp2V; 2]) -> Vec<Terms>,
-) -> PairProgram {
+/// Tangent step `T <- 2T`: slope `3 x^2 / (2 y) = x^2 conj(y) * (3/2) / |y|^2`.
+fn double_program(pair: usize) -> PairProgram {
     let p_index = 2 + 3 * BLOCK;
     let p = p();
     let mut bounds = vec![&p - 1u32; PAIR_INPUTS];
@@ -134,7 +128,6 @@ fn pair_program(
     let (p_plus, p_minus) = (inputs[p_index], inputs[p_index + 1]);
     let b = &inputs[2 + pair * FIXED..2 + (pair + 1) * FIXED];
     let (xz, uxz, y_p) = (b[0], b[1], b[2]);
-    let q = [(b[3], b[4]), (b[5], b[6])];
     let t = [
         (inputs[PAIR_T], inputs[PAIR_T + 1]),
         (inputs[PAIR_T + 2], inputs[PAIR_T + 3]),
@@ -142,14 +135,19 @@ fn pair_program(
     let inv = inputs[PAIR_INPUTS - 1];
     let [x, y] = t;
 
-    let m = quotient(&mut program, t, q);
+    // x^2 = ((x0 + x1)(x0 + p - x1), 2 x0 x1) mod p — saves 1 MUL and 1 64B bias push.
+    let x_sum = program.sop(vec![(1, Term::Lin(x.0)), (1, Term::Lin(x.1))], false);
+    let x_diff = program.sop(vec![(1, Term::Lin(x.0)), (-1, Term::Lin(x.1))], false);
+    let x2 = (
+        program.sop_pinned(vec![(1, Term::Mul(x_sum, x_diff))]),
+        program.sop_pinned(vec![(2, Term::Mul(x.0, x.1))]),
+    );
+    let m = fp2_sum(&mut program, vec![fp2_mul_conj(x2, y)], true);
     let slope = (
         program.sop_pinned(vec![(1, Term::Mul(m.0, inv))]),
         program.sop_pinned(vec![(1, Term::Mul(m.1, inv))]),
     );
-    let mut parts = vec![fp2_mul(slope, slope, 1)];
-    parts.extend(others(t, q));
-    let nx = fp2_sum(&mut program, parts, true);
+    let nx = fp2_sum(&mut program, vec![fp2_mul(slope, slope, 1), fp2_lin(x, -2)], true);
     // c0.1 carries a multiple of p large enough that ny needs no bias.
     let (mut re, mut im) = fp2_mul(slope, x, 1);
     re.push((-1, Term::Lin(y.0)));
@@ -157,14 +155,12 @@ fn pair_program(
     let c0 = fp2_sum(&mut program, vec![(re, im)], false);
     let ny = fp2_sum(&mut program, vec![fp2_lin(c0, 1), fp2_mul(slope, nx, -1)], true);
     // The line at z is yP + odd and at -z is yP - odd.
-    let odd = program.sop_pinned(
-        vec![
-            (-1, Term::Mul(slope.0, xz)),
-            (-1, Term::Mul(slope.1, uxz)),
-            (1, Term::Mul(c0.0, z3)),
-            (1, Term::Mul(c0.1, uz3)),
-        ],
-    );
+    let odd = program.sop_pinned(vec![
+        (-1, Term::Mul(slope.0, xz)),
+        (-1, Term::Mul(slope.1, uxz)),
+        (1, Term::Mul(c0.0, z3)),
+        (1, Term::Mul(c0.1, uz3)),
+    ]);
     let at_z = program.sop(vec![(1, Term::Lin(y_p)), (1, Term::Lin(odd))], true);
     let at_minus_z = program.sop(vec![(1, Term::Lin(y_p)), (-1, Term::Lin(odd))], true);
     // Pair 1 leaves P+, P- unreduced for pair 2 to multiply and reduce once
@@ -184,8 +180,10 @@ fn pair_program(
         program,
         outputs,
         q: [b[3], b[4], b[5], b[6]],
+        dx: None,
         inv,
-        line: [slope.0, slope.1, c0.0, c0.1],
+        slope: [slope.0, slope.1],
+        c0: Some([c0.0, c0.1]),
         next: [nx.0, nx.1, ny.0, ny.1],
     }
 }
@@ -196,29 +194,91 @@ fn y_bias() -> BigUint {
     p() * 2u32
 }
 
-/// Tangent step `T <- 2T`: slope `3 x^2 / (2 y) = x^2 conj(y) * (3/2) / |y|^2`.
-fn double_program(pair: usize) -> PairProgram {
-    pair_program(
-        pair,
-        |program, [x, y], _| {
-            let x2 = fp2_sum(program, vec![fp2_mul(x, x, 1)], true);
-            fp2_sum(program, vec![fp2_mul_conj(x2, y)], true)
-        },
-        |[x, _], _| vec![fp2_lin(x, -2)],
-    )
-}
-
-/// Chord step `T <- T + sign Q`: slope `(yT - sign yQ) conj(xT - xQ) / |xT - xQ|^2`.
+/// Chord step `T <- T + sign Q`: slope `(yT - sign yQ) conj(dx) / |dx|^2`,
+/// where `dx = xT - xQ` and `inv = 1 / |dx|^2` are computed by `inverse_chord`.
+/// Because the line also passes through `(xQ, sign yQ)`, its odd part is
+/// `l0 K0 + l1 K1 - sign YQ` using the precomputed loop-invariant `(K0, K1, YQ)`.
 fn add_program(sign: i64, pair: usize) -> PairProgram {
-    pair_program(
-        pair,
-        |program, [x, y], [qx, qy]| {
-            let d = fp2_sum(program, vec![fp2_lin(x, 1), fp2_lin(qx, 1)], false);
-            let n = fp2_sum(program, vec![fp2_lin(y, 1), fp2_lin(qy, -sign)], false);
-            fp2_sum(program, vec![fp2_mul_conj(n, d)], true)
-        },
-        |[x, _], [qx, _]| vec![fp2_lin(x, -1), fp2_lin(qx, 1)],
-    )
+    let p_index = 2 + 3 * BLOCK;
+    let count = PAIR_INPUTS + 2;
+    let p = p();
+    let mut bounds = vec![&p - 1u32; count];
+    bounds[p_index] = &p * 2u32;
+    bounds[p_index + 1] = &p * 2u32;
+    // dx0, dx1 = xT + (-xQ) < 2p.
+    bounds[p_index + 2] = &p * 2u32;
+    bounds[p_index + 3] = &p * 2u32;
+    for k in 0..3 {
+        bounds[2 + k * FIXED + 2] = y_bias() + &p;
+    }
+    bounds[0] = &p * 2u32;
+    let (mut program, inputs) = Program::with_bounds(bounds);
+    program.name(&inputs, &format!("z3 uz3 {} pp pm dx0 dx1 inv", pair_names()));
+    for k in 0..3 {
+        program.set_floor(inputs[2 + k * FIXED + 2], y_bias() - &p);
+    }
+    program.set_floor(inputs[0], p.clone());
+    let (p_plus, p_minus) = (inputs[p_index], inputs[p_index + 1]);
+    let b = &inputs[2 + pair * FIXED..2 + (pair + 1) * FIXED];
+    let (y_p, qy, k0, k1, yq) = (b[2], (b[5], b[6]), b[7], b[8], b[9]);
+    let t = [
+        (inputs[PAIR_T], inputs[PAIR_T + 1]),
+        (inputs[PAIR_T + 2], inputs[PAIR_T + 3]),
+    ];
+    let dx = (inputs[p_index + 2], inputs[p_index + 3]);
+    let inv = inputs[count - 1];
+    let [x, y] = t;
+
+    let dy = fp2_sum(&mut program, vec![fp2_lin(y, 1), fp2_lin(qy, -sign)], false);
+    let m = fp2_sum(&mut program, vec![fp2_mul_conj(dy, dx)], true);
+    let slope = (
+        program.sop_pinned(vec![(1, Term::Mul(m.0, inv))]),
+        program.sop_pinned(vec![(1, Term::Mul(m.1, inv))]),
+    );
+    // nx = l^2 - xT - xQ = l^2 + dx - 2 xT (since dx = xT - xQ).
+    let nx0 = program.sop_pinned(vec![
+        (1, Term::Mul(slope.0, slope.0)),
+        (-1, Term::Mul(slope.1, slope.1)),
+        (1, Term::Lin(dx.0)),
+        (-2, Term::Lin(x.0)),
+    ]);
+    let nx1_half = program.sop(vec![(1, Term::Mul(slope.0, slope.1)), (-1, Term::Lin(x.1))], false);
+    let nx1 = program.sop_pinned(vec![(2, Term::Lin(nx1_half)), (1, Term::Lin(dx.1))]);
+    let nx = (nx0, nx1);
+    // ny = l (xT - nx) - yT.
+    let tx = (
+        program.sop(vec![(1, Term::Lin(x.0)), (-1, Term::Lin(nx.0))], false),
+        program.sop(vec![(1, Term::Lin(x.1)), (-1, Term::Lin(nx.1))], false),
+    );
+    let ny = fp2_sum(&mut program, vec![fp2_mul(slope, tx, 1), fp2_lin(y, -1)], true);
+    let odd_lin = program.sop(
+        vec![(1, Term::Mul(slope.0, k0)), (1, Term::Mul(slope.1, k1))],
+        false,
+    );
+    let odd = program.sop_pinned(vec![(1, Term::Lin(odd_lin)), (-sign, Term::Lin(yq))]);
+    let at_z = program.sop(vec![(1, Term::Lin(y_p)), (1, Term::Lin(odd))], true);
+    let at_minus_z = program.sop(vec![(1, Term::Lin(y_p)), (-1, Term::Lin(odd))], true);
+    let reduce_p = pair != 1;
+    let next_plus = program.sop(vec![(1, Term::Mul(p_plus, at_z))], reduce_p);
+    let next_minus = program.sop(vec![(1, Term::Mul(p_minus, at_minus_z))], reduce_p);
+    program.name(
+        &[dy.0, dy.1, m.0, m.1, slope.0, slope.1, nx.0, nx.1, tx.0, tx.1, ny.0, ny.1, odd, at_z, at_minus_z, next_plus, next_minus],
+        "dy0 dy1 m0 m1 l0 l1 nx0 nx1 tx0 tx1 ny0 ny1 odd line line_neg pp_ pm_",
+    );
+
+    let mut outputs = inputs[..PAIR_T].to_vec();
+    outputs.extend(&inputs[PAIR_T + 4..p_index]);
+    outputs.extend([nx.0, nx.1, ny.0, ny.1, next_plus, next_minus]);
+    PairProgram {
+        program,
+        outputs,
+        q: [b[3], b[4], b[5], b[6]],
+        dx: Some([dx.0, dx.1]),
+        inv,
+        slope: [slope.0, slope.1],
+        c0: None,
+        next: [nx.0, nx.1, ny.0, ny.1],
+    }
 }
 
 /// Main-stack items of a comb round between its two halves:
@@ -246,14 +306,15 @@ pub(crate) fn inverse_program(chord: bool) -> (Program, Vec<V>) {
     let comb_names = if comb { "cx cy ex n1 d1 d2 dd n3" } else { "" };
     program.name(&inputs, &format!("{} pp pm {comb_names} h", pair_names()));
     let h = inputs[count - 1];
+    let mut dxs: Vec<[V; 2]> = Vec::new();
     let norms: Vec<V> = (0..3)
         .map(|k| {
             let (q, t) = (&inputs[k * FIXED..], &inputs[T_REGION + 4 * k..]);
             let (d0, d1) = if chord {
-                (
-                    program.sop(vec![(1, Term::Lin(t[0])), (1, Term::Lin(q[3]))], false),
-                    program.sop(vec![(1, Term::Lin(t[1])), (1, Term::Lin(q[4]))], false),
-                )
+                let d0 = program.sop(vec![(1, Term::Lin(t[0])), (1, Term::Lin(q[3]))], false);
+                let d1 = program.sop(vec![(1, Term::Lin(t[1])), (1, Term::Lin(q[4]))], false);
+                dxs.push([d0, d1]);
+                (d0, d1)
             } else {
                 (t[2], t[3])
             };
@@ -262,15 +323,23 @@ pub(crate) fn inverse_program(chord: bool) -> (Program, Vec<V>) {
         .collect();
     let n01 = program.sop_pinned(vec![(1, Term::Mul(norms[0], norms[1]))]);
     if chord {
-        // h = 1 / (n0 n1 n2); check = h n0 n1 n2.
+        // h = 1 / (n0 n1 n2); check = h n0 n1 n2. Also forward each pair's dx = xT - xQ.
         let t = program.sop_pinned(vec![(1, Term::Mul(h, norms[2]))]);
         let i0 = program.sop_pinned(vec![(1, Term::Mul(t, norms[1]))]);
         let i1 = program.sop_pinned(vec![(1, Term::Mul(t, norms[0]))]);
         let i2 = program.sop_pinned(vec![(1, Term::Mul(h, n01))]);
         let check = program.sop_pinned(vec![(1, Term::Mul(t, n01))]);
-        program.name(&[i0, i1, i2, check], "inv0 inv1 inv2 check");
+        program.name(
+            &[dxs[0][0], dxs[0][1], dxs[1][0], dxs[1][1], dxs[2][0], dxs[2][1], i0, i1, i2, check],
+            "dx0_0 dx1_0 dx0_1 dx1_1 dx0_2 dx1_2 inv0 inv1 inv2 check",
+        );
         let mut outputs = inputs[..count - 1].to_vec();
-        outputs.extend([i0, i1, i2, check]);
+        outputs.extend([
+            dxs[0][0], dxs[0][1], i0,
+            dxs[1][0], dxs[1][1], i1,
+            dxs[2][0], dxs[2][1], i2,
+            check,
+        ]);
         return (program, outputs);
     }
     let n3 = inputs[count - 2];
@@ -523,11 +592,11 @@ fn comb_constants(vk: &VerifyingKey<Bn254>) -> (Vec<[BigUint; 2]>, [BigUint; 2])
 // ---------------------------------------------------------------------------
 // Setup and final checks.
 
-/// On-curve residues. Inputs: `B (4), A (2), C (2)`; outputs: the inputs, then
-/// `yB^2 - xB^3` (two limbs), `yA^2 - xA^3`, `yC^2 - xC^3`.
-fn curve_program() -> (Program, Vec<V>) {
-    let (mut program, inputs) = bounded(8, &[]);
-    program.name(&inputs, "bx0 bx1 by0 by1 ax ay cx cy");
+/// On-curve residues for `B` on the twist `y^2 = x^3 + 3 / xi`.
+/// Inputs: `B (4)`; outputs: `B (4)`, `(yB^2 - xB^3) xi` (two limbs, must be `3, 0`).
+fn curve_b_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(4, &[]);
+    program.name(&inputs, "bx0 bx1 by0 by1");
     let (bx, by) = ((inputs[0], inputs[1]), (inputs[2], inputs[3]));
     let bx2 = fp2_sum(&mut program, vec![fp2_mul(bx, bx, 1)], true);
     let b = fp2_sum(&mut program, vec![fp2_mul(by, by, 1), fp2_mul(bx2, bx, -1)], true);
@@ -536,13 +605,24 @@ fn curve_program() -> (Program, Vec<V>) {
     let im = program.sop(vec![(1, Term::Lin(b.0)), (9, Term::Lin(b.1))], true);
     let mut outputs = inputs.clone();
     outputs.extend([re, im]);
-    for (x, y) in [(inputs[4], inputs[5]), (inputs[6], inputs[7])] {
-        let x2 = program.sop(vec![(1, Term::Mul(x, x))], true);
-        outputs.push(program.sop(vec![(1, Term::Mul(y, y)), (-1, Term::Mul(x2, x))], true));
-    }
-    let checks = &outputs[outputs.len() - 4..];
-    program.name(checks, "on_b0 on_b1 on_a on_c");
+    program.name(&[re, im], "on_b0 on_b1");
     (program, outputs)
+}
+
+/// Emit `y^2 - x^3 == 3 mod p` on top two stack items `[x, y]`, leaving `[x, y]`.
+fn curve_g1(out: &mut Vec<u8>) {
+    let p = p();
+    let top510 = (BigUint::one() << 510) / &p * &p;
+    // [x, y] -> [x, y, x^2 mod p] -> [x, y, x^3] -> [x, y, y^2 + top510 - x^3 mod p] == 3
+    out.extend([OP_OVER, OP_DUP, OP_MUL]);
+    push_number(out, &p);
+    out.push(OP_MOD);
+    push_index(out, 2);
+    out.extend([OP_PICK, OP_MUL, OP_OVER, OP_DUP, OP_MUL]);
+    push_number(out, &top510);
+    out.extend([OP_ADD, OP_SWAP, OP_SUB]);
+    push_number(out, &p);
+    out.extend([OP_MOD, OP_3, OP_EQUALVERIFY]);
 }
 
 fn copy(program: &mut Program, value: V) -> V {
@@ -754,51 +834,45 @@ fn setup_blocks_program() -> (Program, Vec<V>) {
     outputs.extend(points);
     outputs.push(copy(&mut program, cm));
     outputs.push(copy(&mut program, cp));
-    program.name(&outputs[8..], &format!("tp tm z3 uz3 {} pp pm", pair_names()));
+    program.name(&outputs[8..], &format!("tp tm z3 uz3 {} pp pm", base_pair_names()));
+    (program, outputs)
+}
+
+/// Append a block's chord-line invariants `(K0, K1, YQ)` given the block and `(z3, uz3)`:
+///   `K0 = (xQ0 z^3 + xQ1 U z^3 - xP z) mod p = (-qx0 z^3 - qx1 U z^3 - xz) mod p`
+///   `K1 = (xQ0 U z^3 - xQ1 z^3 - U xP z) mod p = (-qx0 U z^3 + qx1 z^3 - uxz) mod p`
+///   `YQ = (qy0 z^3 + qy1 U z^3) mod p`.
+/// Inputs: `xz uxz yp qx0 qx1 qy0 qy1 z3 uz3` (`z3` biased `< 2p`).
+/// Outputs: `xz uxz yp qx0 qx1 qy0 qy1 k0 k1 yq`.
+fn block_k_program() -> (Program, Vec<V>) {
+    let (mut program, inputs) = bounded(9, &[7]);
+    program.name(&inputs, "xz uxz yp qx0 qx1 qy0 qy1 z3 uz3");
+    let (xz, uxz, qx0, qx1, qy0, qy1, z3, uz3) = (
+        inputs[0], inputs[1], inputs[3], inputs[4], inputs[5], inputs[6], inputs[7], inputs[8],
+    );
+    let k0 = program.sop_pinned(vec![
+        (-1, Term::Mul(qx0, z3)),
+        (-1, Term::Mul(qx1, uz3)),
+        (-1, Term::Lin(xz)),
+    ]);
+    let k1 = program.sop_pinned(vec![
+        (1, Term::Mul(qx1, z3)),
+        (-1, Term::Mul(qx0, uz3)),
+        (-1, Term::Lin(uxz)),
+    ]);
+    let yq = program.sop_pinned(vec![
+        (1, Term::Mul(qy0, z3)),
+        (1, Term::Mul(qy1, uz3)),
+    ]);
+    program.name(&[k0, k1, yq], "k0 k1 yq");
+    let mut outputs = inputs[..7].to_vec();
+    outputs.extend([k0, k1, yq]);
     (program, outputs)
 }
 
 /// Items under the final checks: `vk_x`, the comb data, `RHS`, the state, the
 /// comb accumulator, `acc`.
 const FINAL_INPUTS: usize = 2 + COMB_DATA + 1 + STATE + 3;
-
-/// Final checks. Inputs: `vk_x`, the comb data, `RHS`, the state, the comb
-/// accumulator, `acc`. Outputs: the inputs, `acc rho + P+ - P-`, `RHS`, and four limbs that
-/// are zero when the endpoint of the `B` walk is `-psi^3(B)` and the comb
-/// accumulator is the claimed `vk_x`.
-fn final_program() -> (Program, Vec<V>) {
-    let base = 2 + COMB_DATA;
-    let count = FINAL_INPUTS;
-    let state = base + 1;
-    let (mut program, inputs) = bounded(count, &[state + STATE - 2, state + STATE - 1]);
-    program.name(&inputs, &format!("vx vy {} rhs {} cx cy acc", comb_data_names(), state_names()));
-    let (rhs, rho) = (inputs[base], inputs[state]);
-    let (p_plus, p_minus) = (inputs[state + STATE - 2], inputs[state + STATE - 1]);
-    let (comb_x, comb_y, acc) = (inputs[count - 3], inputs[count - 2], inputs[count - 1]);
-    let b = &inputs[state + C_LEN + 2 * FIXED..];
-    let q = [(b[3], b[4]), (b[5], b[6])];
-    let t = &inputs[state + C_LEN + T_REGION + 8..];
-    let x = (t[0], t[1]);
-    let total = program.sop_pinned(vec![
-        (1, Term::Mul(acc, rho)),
-        (1, Term::Lin(p_plus)),
-        (-1, Term::Lin(p_minus)),
-    ]);
-    // Q has become psi^2(B) in the two post steps, so psi(Q) = psi^3(B). The
-    // walk ends on x(psi^3(B)) exactly when it ends on -psi^3(B) or psi^3(B):
-    // the first gives phi(B) = O, the second B = O (see the README, trick 7).
-    // x - psi(Q).x, with Q's x-coordinate stored negated.
-    let [mut tx, _] = psi_terms(q);
-    tx.0.push((1, Term::Lin(x.0)));
-    tx.1.push((1, Term::Lin(x.1)));
-    let dx = fp2_sum(&mut program, vec![tx], true);
-    let cx = program.sop_pinned(vec![(1, Term::Lin(comb_x)), (-1, Term::Lin(inputs[0]))]);
-    let cy = program.sop_pinned(vec![(1, Term::Lin(comb_y)), (-1, Term::Lin(inputs[1]))]);
-    program.name(&[total, dx.0, dx.1, cx, cy], "lhs dx0 dx1 dcx dcy");
-    let mut outputs = inputs.clone();
-    outputs.extend([total, rhs, dx.0, dx.1, cx, cy]);
-    (program, outputs)
-}
 
 // ---------------------------------------------------------------------------
 // Schedule.
@@ -959,9 +1033,9 @@ macro_rules! schedules {
 /// The stack code `tools/schedule.py` found for each program with `gsr
 /// schedule`. The test `schedules_are_current` verifies it.
 const SCHEDULES: &[(&str, &str)] = schedules!(
-    "powers_z", "horner6", "curve", "setup_front", "fp2_conj_mul", "eval_tower", "eval_ab", "tail_half",
-    "setup_blocks", "square", "residue_plus", "residue_minus", "tail", "group_end", "comb_first",
-    "comb_second", "inverse_tangent", "inverse_chord", "final", "double0", "double1", "double2",
+    "powers_z", "horner6", "curve_b", "setup_front", "fp2_conj_mul", "eval_tower", "eval_ab", "tail_half",
+    "setup_blocks", "block_k", "square", "residue_plus", "residue_minus", "tail", "group_end", "comb_first",
+    "comb_second", "inverse_tangent", "inverse_chord", "double0", "double1", "double2",
     "add_plus0", "add_plus1", "add_plus2", "add_minus0", "add_minus1", "add_minus2",
 );
 
@@ -975,13 +1049,14 @@ pub fn listings() -> Vec<(String, String)> {
     let mut all: Vec<(String, (Program, Vec<V>), usize)> = vec![
         ("powers_z".into(), powers_z_program(), 1),
         ("horner6".into(), horner6_program(), schedule.quotient / 6),
-        ("curve".into(), curve_program(), 1),
+        ("curve_b".into(), curve_b_program(), 1),
         ("setup_front".into(), setup_front_program(), 1),
         ("fp2_conj_mul".into(), fp2_conj_mul_program(), 21),
         ("eval_tower".into(), eval_tower_program(), 3),
         ("eval_ab".into(), eval_ab_program(), 1),
         ("tail_half".into(), tail_half_program(), 2),
         ("setup_blocks".into(), setup_blocks_program(), 1),
+        ("block_k".into(), block_k_program(), 9),
         ("square".into(), square_program(), count(Op::Square)),
         ("residue_plus".into(), factor_program([1, 0], false), count(Op::Residue(1))),
         ("residue_minus".into(), factor_program([0, 1], false), count(Op::Residue(-1))),
@@ -991,7 +1066,6 @@ pub fn listings() -> Vec<(String, String)> {
         ("comb_second".into(), comb_second_program(), BITS),
         ("inverse_tangent".into(), inverse_program(false), doubles),
         ("inverse_chord".into(), inverse_program(true), adds(1) + adds(-1)),
-        ("final".into(), final_program(), 1),
     ];
     let Fragments { double, add: [plus, minus], .. } = Fragments::new();
     let pairs = [("double", double, doubles), ("add_plus", plus, adds(1)), ("add_minus", minus, adds(-1))];
@@ -1199,10 +1273,13 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
     // [z, z^2, z^4, z^6, z^8, z^10, Q, rho, gc, B, A, C, input, vk_x]
     s.part("curve checks", |out| {
         out.extend([OP_TOALTSTACK; 3]);
-        out.extend(scheduled("curve"));
-        out.extend([OP_3, OP_EQUALVERIFY, OP_3, OP_EQUALVERIFY]);
+        curve_g1(out);
+        out.extend([OP_TOALTSTACK; 2]);
+        curve_g1(out);
+        out.extend([OP_TOALTSTACK; 2]);
+        out.extend(scheduled("curve_b"));
         out.extend([OP_NOT, OP_VERIFY, OP_3, OP_EQUALVERIFY]);
-        out.extend([OP_FROMALTSTACK; 3]);
+        out.extend([OP_FROMALTSTACK; 7]);
     });
     s.part("public input and comb table", |out| {
         comb_data(out, &key);
@@ -1268,8 +1345,23 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             push_number(out, constant);
         }
         out.extend(scheduled("setup_blocks"));
+        let block_k = scheduled("block_k");
+        // Append (K0, K1, YQ) to each of the 3 blocks using z3, uz3 below them.
+        out.extend([OP_TOALTSTACK; 14]);
+        for (i, depth) in [22usize, 15, 8].into_iter().enumerate() {
+            push_index(out, depth);
+            out.push(OP_PICK);
+            push_index(out, depth);
+            out.push(OP_PICK);
+            out.extend(&block_k);
+            if i < 2 {
+                out.extend([OP_TOALTSTACK; 10]);
+            }
+        }
+        out.extend([OP_FROMALTSTACK; 34]);
     });
 
+    let block_k = scheduled("block_k");
     let square = scheduled("square");
     // A positive digit multiplies by conj(c) = gc - w.
     let residue = [scheduled("residue_plus"), scheduled("residue_minus")];
@@ -1321,14 +1413,17 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
                 out.extend([OP_SWAP, OP_TOALTSTACK].repeat(3));
                 out.extend(&inverse[1]);
                 out.extend([OP_1, OP_EQUALVERIFY]);
-                // Keep inv0 on the main stack; push inv2, inv1 to altstack.
-                out.extend([OP_TOALTSTACK; 2]);
+                // Keep (dx0_0, dx1_0, inv0) on the main stack; push pairs 1 and 2 to altstack.
+                out.extend([OP_TOALTSTACK; 6]);
             });
         }
         s.part(label, |out| {
             for (k, pair) in fragment.iter().enumerate() {
                 if k > 0 {
                     out.push(OP_FROMALTSTACK);
+                    if chord {
+                        out.extend([OP_FROMALTSTACK; 2]);
+                    }
                 }
                 out.extend(pair);
             }
@@ -1345,12 +1440,19 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             Op::PostAdd(sign) => {
                 s.part("psi", |out| {
                     out.extend([OP_TOALTSTACK; 14]);
-                    out.extend(&psi);
-                    out.extend([OP_TOALTSTACK; 7]);
-                    out.extend(&psi);
-                    out.extend([OP_TOALTSTACK; 7]);
-                    out.extend(&psi);
-                    out.extend([OP_FROMALTSTACK; 28]);
+                    for (i, depth) in [28usize, 18, 8].into_iter().enumerate() {
+                        out.extend([OP_2DROP, OP_DROP]);
+                        out.extend(&psi);
+                        push_index(out, depth);
+                        out.push(OP_PICK);
+                        push_index(out, depth);
+                        out.push(OP_PICK);
+                        out.extend(&block_k);
+                        if i < 2 {
+                            out.extend([OP_TOALTSTACK; 10]);
+                        }
+                    }
+                    out.extend([OP_FROMALTSTACK; 34]);
                 });
                 step(&mut s, true, "chord steps", &add[if sign > 0 { 0 } else { 1 }]);
             }
@@ -1366,12 +1468,50 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
     }
 
     s.part("final checks", |out| {
+        // Stack: [vx(0), vy(1), comb_data(2..20), rhs(20), rho(21), ..., pp(76), pm(77)]
         out.extend([OP_FROMALTSTACK; 3]);
-        out.extend(scheduled("final"));
-        // The four differences are reduced, so their sum is zero only if each is.
-        out.extend([OP_ADD, OP_ADD, OP_ADD, OP_NOT, OP_VERIFY, OP_EQUAL, OP_TOALTSTACK]);
-        out.extend([OP_2DROP].repeat(FINAL_INPUTS / 2));
-        out.extend([OP_DROP].repeat(FINAL_INPUTS % 2));
+        // Top is [..., cx(78), cy(79), acc(80)]. Save acc for the final OP_EQUAL check.
+        out.push(OP_TOALTSTACK);
+        let state = 2 + COMB_DATA + 1;
+        let rem = FINAL_INPUTS - 3;
+        // 1. Check cy == vy and cx == vx (stack size 80 -> 79 -> 78).
+        push_index(out, FINAL_INPUTS - 3);
+        out.extend([OP_PICK, OP_EQUAL, OP_VERIFY]);
+        push_index(out, FINAL_INPUTS - 3);
+        out.extend([OP_PICK, OP_EQUAL, OP_VERIFY]);
+        // 2. Check x(T3) + psi(qx_b) == 0 mod p (reusing fp2_conj_mul and psi_consts[0]).
+        let qx0_idx = state + C_LEN + 2 * FIXED + 3;
+        let t3_x0_idx = state + C_LEN + T_REGION + 8;
+        push_index(out, (rem - 1) - qx0_idx);
+        out.push(OP_PICK);
+        push_index(out, (rem - 1) - qx0_idx);
+        out.push(OP_PICK);
+        push_number(out, &psi_consts[0][0]);
+        push_number(out, &psi_consts[0][1]);
+        out.extend(&fp2_conj_mul);
+        // Top is [..., psi_x0, psi_x1] (size rem + 2).
+        push_index(out, (rem + 1) - (t3_x0_idx + 1));
+        out.extend([OP_PICK, OP_ADD]);
+        push_number(out, &p);
+        out.extend([OP_MOD, OP_NOT, OP_VERIFY]);
+        push_index(out, rem - t3_x0_idx);
+        out.extend([OP_PICK, OP_ADD]);
+        push_number(out, &p);
+        out.extend([OP_MOD, OP_NOT, OP_VERIFY]);
+        // 3. Check (acc * rho + pp + p - pm) mod p == rhs (leaves final bool on stack).
+        out.push(OP_FROMALTSTACK);
+        push_index(out, rem - state);
+        out.extend([OP_PICK, OP_MUL]);
+        push_index(out, 2);
+        out.extend([OP_PICK, OP_ADD]);
+        push_number(out, &p);
+        out.extend([OP_ADD, OP_OVER, OP_SUB]);
+        push_number(out, &p);
+        out.push(OP_MOD);
+        push_index(out, rem - (2 + COMB_DATA));
+        out.extend([OP_PICK, OP_EQUAL, OP_TOALTSTACK]);
+        out.extend([OP_2DROP].repeat(rem / 2));
+        out.extend([OP_DROP].repeat(rem % 2));
         out.push(OP_FROMALTSTACK);
     });
     (s.out, s.parts)

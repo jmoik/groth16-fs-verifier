@@ -68,18 +68,30 @@ impl Pair {
     /// polynomial in `w`, and the walk moves on.
     fn step(&mut self, fragment: &PairProgram, inverse: &BigUint) -> Poly {
         let p = p();
-        let mut inputs = vec![BigUint::zero(); PAIR_INPUTS];
+        let mut inputs = vec![BigUint::zero(); PAIR_INPUTS + if fragment.dx.is_some() { 2 } else { 0 }];
         for (input, q) in fragment.q.iter().zip(&self.q) {
             inputs[input.0] = q.clone();
         }
         inputs[PAIR_T..PAIR_T + 4].clone_from_slice(&self.t);
+        if let Some(dx) = fragment.dx {
+            inputs[dx[0].0] = &self.t[0] + &self.q[0];
+            inputs[dx[1].0] = &self.t[1] + &self.q[1];
+        }
         inputs[fragment.inv.0] = inverse.clone();
         let values = fragment.program.eval(&inputs);
-        let c: Vec<&BigUint> = fragment.line.iter().map(|value| &values[value.0]).collect();
-        let negated = [(&p - c[0]) % &p, (&p - c[1]) % &p];
+        let l0 = &values[fragment.slope[0].0];
+        let l1 = &values[fragment.slope[1].0];
+        let (c0, c1) = if let Some(c) = fragment.c0 {
+            (values[c[0].0].clone(), values[c[1].0].clone())
+        } else {
+            let re = (l0 * &self.t[0] + &p * &p - l1 * &self.t[1] + &p - &self.t[2]) % &p;
+            let im = (l0 * &self.t[1] + l1 * &self.t[0] + &p - &self.t[3]) % &p;
+            (re, im)
+        };
+        let negated = [(&p - l0) % &p, (&p - l1) % &p];
         let mut line = vec![self.y.clone()];
         poly::add_fp2_term(&mut line, [&negated[0], &negated[1]], 1, &self.x);
-        poly::add_fp2_term(&mut line, [c[2], c[3]], 3, &BigUint::one());
+        poly::add_fp2_term(&mut line, [&c0, &c1], 3, &BigUint::one());
         self.t = std::array::from_fn(|i| values[fragment.next[i].0].clone());
         line
     }
@@ -178,14 +190,19 @@ fn step_inverses(
     // With h = 1, the program's check is the product of the denominators.
     inputs[count - 1] = BigUint::one();
     let first = run(program, &inputs);
-    let check = &first[count + 2];
+    let check = first.last().unwrap();
     if check.is_zero() {
         return None;
     }
     let h = invert(check);
     inputs[count - 1] = h.clone();
     let out = run(program, &inputs);
-    Some((h, out[count - 1..count + 2].to_vec(), out[count - 2].clone()))
+    let n = out.len();
+    if comb.is_some() {
+        Some((h, out[n - 4..n - 1].to_vec(), out[n - 5].clone()))
+    } else {
+        Some((h, vec![out[n - 8].clone(), out[n - 5].clone(), out[n - 2].clone()], BigUint::zero()))
+    }
 }
 
 fn absorb(state: &mut Vec<u8>, item: &[u8]) {

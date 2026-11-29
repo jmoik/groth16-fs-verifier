@@ -1,0 +1,16 @@
+# block_k, run 9 times
+in xz uxz yp qx0 qx1 qy0 qy1 z3 uz3
+out xz uxz yp qx0 qx1 qy0 qy1 k0 k1 yq
+k0_1 = qx0 z3 : MUL
+k0_2 =  : 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f
+k0_3 = k0_2 k0_1 : SUB
+k0_4 = qx1 uz3 : MUL
+k0_5 = k0_3 k0_4 : SUB
+k0 = k0_5 xz : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+k1_1 = qx1 z3 : MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+k1_2 = qx0 uz3 : MUL
+k1_3 = k1_1 k1_2 : SUB
+k1 = k1_3 uxz : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+yq_1 = qy0 z3 : MUL
+yq_2 = qy1 uz3 : MUL
+yq = yq_1 yq_2 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

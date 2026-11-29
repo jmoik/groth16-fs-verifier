@@ -33,7 +33,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 DIR = os.path.join(ROOT, 'schedules')
 GSR = os.environ.get('GSR', 'gsr')
 PAIRS = ('double', 'add_plus', 'add_minus')
-BLOCK = 7  # read-only items of a pair, below which the pair programs start at 2
+BLOCK = 10  # read-only items of a pair
 
 BINARY = {'ADD', 'SUB', 'MUL', 'MOD'}
 UNARY = {'2MUL'}
@@ -114,8 +114,8 @@ class Values:
 
     def apply(self, op, args):
         s = [self.size[a] for a in args]
-        size = {'ADD': lambda: max(s) + 1, 'SUB': lambda: s[0], 'MUL': lambda: s[0] + s[1],
-                'MOD': lambda: min(s), '2MUL': lambda: s[0] + 1}[op]()
+        size = {'ADD': lambda: max(s), 'SUB': lambda: s[0], 'MUL': lambda: s[0] + s[1],
+                'MOD': lambda: min(s), '2MUL': lambda: s[0]}[op]()
         return self.intern((op,) + tuple(sorted(args) if op in COMMUTE else args), size)
 
     def step(self, st, alt, t):
@@ -360,75 +360,66 @@ def pair_copy(base, pair):
         if i in drop_mods:
             values.step(st, alt, t)
             continue
-        if t[0] == 'pick' and 2 <= len(st) - 1 - t[1] < 2 + 3 * BLOCK:
-            out.append(('pick', t[1] - BLOCK * pair))
+        if t[0] == 'pick':
+            key = values.key[st[-1 - t[1]]]
+            if key[0] == 'in' and key[1].endswith('_g'):
+                out.append(('pick', t[1] - BLOCK * pair))
+            else:
+                out.append(t)
         else:
             out.append(t)
         values.step(st, alt, t)
     return words(out)
 
 
-def terms(listing):
-    """The listing's values as terms, by name."""
-    values = Values(listing.ins)
-    name = dict(zip(listing.ins, values.ins))
-    for res, operands, code in listing.ops:
-        st = [name[x] for x in operands]
-        for t in tokens(' '.join(code)):
-            values.step(st, [], t)
-        name.update(zip(res, st[len(st) - len(res):]))
-    return values, name
-
-
-def chord_prefix(listing):
-    """add_plus0's operations up to where double0's code has only operations of add_plus0 left: a listing that ends
-    on double0's stack there, and double0's code from there on."""
-    values, name = terms(base := Listing('double0'))
-    own = {name[r] for res, o, c in base.ops if (res, o, c) not in listing.ops for r in res}
-    toks = tokens(open(os.path.join(DIR, 'double0.asm')).read())
-    states = values.run(toks, values.ins)
-    cut = max(i for i, t in enumerate(toks, 1) if t[1] in BINARY | UNARY and states[i][0][-1] in own)
-    while cut < len(toks) and states[cut][1]:
-        cut += 1
-    label = {v: n for n, v in name.items()}
-    listing.outs = [label[v] for v in states[cut][0]]
-    needed, ops = set(listing.outs), []
-    for op in reversed(listing.ops):
-        if needed & set(op[0]):
-            ops.insert(0, op)
-            needed |= set(op[1])
-    listing.ops = ops
-    listing.runs += Listing('add_minus0').runs
-    return listing, toks[cut:]
-
-
 def minus_copy(pair):
-    """add_plus's code for add_minus, whose listing has y + qy for each y + p - qy."""
+    """add_plus's code for add_minus, turning the three `p ADD <q> SUB` (for qy0, qy1, yq) into `<q> ADD`."""
     p = next(c for _, _, code in Listing('add_plus0').ops for c in code if len(c) == 66)
-    text = open(os.path.join(DIR, f'add_plus{pair}.asm')).read()
-    return re.sub(rf'(\d+ PICK) {p} ADD (\d+ PICK) SUB', r'\1 \2 ADD', text, count=2)
+    listing = Listing(f'add_plus{pair}')
+    values = Values(listing.ins)
+    toks = tokens(open(os.path.join(DIR, f'add_plus{pair}.asm')).read())
+    states = values.run(toks, values.ins)
+    suffix = ('_g', '_d', '_b')[pair]
+    targets = {f'qy0{suffix}', f'qy1{suffix}', f'yq{suffix}'}
+    out = []
+    i = 0
+    while i < len(toks):
+        # Match: <p> ADD <pick target> SUB  ->  <pick target> ADD
+        if (i + 3 < len(toks)
+                and toks[i] == ('push', p)
+                and toks[i + 1] == ('op', 'ADD')
+                and toks[i + 2][0] == 'pick'
+                and toks[i + 3] == ('op', 'SUB')):
+            picked = values.key[states[i + 2][0][-1 - toks[i + 2][1]]]
+            if picked[0] == 'in' and picked[1] in targets:
+                out.append(toks[i + 2])
+                out.append(('op', 'ADD'))
+                i += 4
+                continue
+        out.append(toks[i])
+        i += 1
+    return words(out) + '\n'
 
 
 def search(selected, seconds):
-    # add_plus0 ends with double0's code, so it follows double0.
-    if 'double0' in selected and 'add_plus0' not in selected:
-        selected.append('add_plus0')
-    for name in sorted(selected, key=lambda name: name == 'add_plus0'):
+    for name in selected:
         if any(name == f'{b}{k}' for b in PAIRS for k in (1, 2)) or name.startswith('add_minus'):
             continue
-        listing, suffix = chord_prefix(Listing(name)) if name == 'add_plus0' else (Listing(name), [])
+        listing = Listing(name)
         base = name[:-1] if name[:-1] in PAIRS else None
+        if name == 'add_plus0':
+            listing.runs += Listing('add_minus0').runs
         if base:
             listing.runs *= 3
         path = os.path.join(DIR, name + '.asm')
-        start = tokens(open(path).read()) if not suffix and os.path.exists(path) and check(name)[0] else plain(listing)
+        start = tokens(open(path).read()) if os.path.exists(path) and check(name)[0] else plain(listing)
         values = Values(listing.ins)
         before = cost(values, start, values.ins, (), 1e4 / listing.runs)
         best = (before, start)
         for seed in range(4):
             toks, c = improve(listing, list(best[1] if seed % 2 else start), seconds / 4, seed)
             best = min(best, (c, toks), key=lambda x: x[0])
-        open(path, 'w').write(words(best[1] + suffix) + '\n')
+        open(path, 'w').write(words(best[1]) + '\n')
         ok, msg = check(name)
         assert ok, f'{name}: {msg}'
         print(f'{name}: {before:,.0f} -> {best[0]:,.0f} ({msg})', flush=True)

@@ -1,18 +1,18 @@
 # group_end, run 35 times
-in rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm cx cy acc g0 g1 g2 g3 g4 g5
-out rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp_ pm_ cx cy acc_
-v57_1 = g1 z2 : MUL
-v57_2 = g0 v57_1 : ADD
-v57_3 = g2 z4 : MUL
-v57_4 = v57_2 v57_3 : ADD
-v57_5 = g3 z6 : MUL
-v57_6 = v57_4 v57_5 : ADD
-v57_7 = g4 z8 : MUL
-v57_8 = v57_6 v57_7 : ADD
-v57_9 = g5 z10 : MUL
-v57 = v57_8 v57_9 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-pp_ = v57 z : ADD
-pm__1 = v57 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
+in rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g k0_g k1_g yq_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d k0_d k1_d yq_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b k0_b k1_b yq_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm cx cy acc g0 g1 g2 g3 g4 g5
+out rho z z2 z4 z6 z8 z10 cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g k0_g k1_g yq_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d k0_d k1_d yq_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b k0_b k1_b yq_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp_ pm_ cx cy acc_
+v66_1 = g1 z2 : MUL
+v66_2 = g0 v66_1 : ADD
+v66_3 = g2 z4 : MUL
+v66_4 = v66_2 v66_3 : ADD
+v66_5 = g3 z6 : MUL
+v66_6 = v66_4 v66_5 : ADD
+v66_7 = g4 z8 : MUL
+v66_8 = v66_6 v66_7 : ADD
+v66_9 = g5 z10 : MUL
+v66 = v66_8 v66_9 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+pp_ = v66 z : ADD
+pm__1 = v66 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
 pm_ = pm__1 z : SUB
 acc__1 = acc rho : MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
 acc__2 = pp pm_ : MUL

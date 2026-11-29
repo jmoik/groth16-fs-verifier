@@ -1,0 +1,28 @@
+# curve_b, run 1 times
+in bx0 bx1 by0 by1
+out bx0 bx1 by0 by1 on_b0 on_b1
+v4_1 = bx0 : DUP MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+v4_2 = bx1 : DUP MUL
+v4 = v4_1 v4_2 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v5 = bx0 bx1 : MUL 2MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v6_1 = by0 : DUP MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+v6_2 = v5 bx1 : MUL
+v6_3 = v6_1 v6_2 : ADD
+v6_4 = by1 : DUP MUL
+v6_5 = v6_3 v6_4 : SUB
+v6_6 = v4 bx0 : MUL
+v6 = v6_5 v6_6 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v7_1 = by0 by1 : MUL
+v7_2 = v7_1 : 2MUL
+v7_3 =  : 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f
+v7_4 = v7_3 v7_2 : ADD
+v7_5 = v4 bx1 : MUL
+v7_6 = v7_4 v7_5 : SUB
+v7_7 = v5 bx0 : MUL
+v7 = v7_6 v7_7 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+on_b0_1 = v6 : 9 MUL
+on_b0_2 =  : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430
+on_b0_3 = on_b0_2 on_b0_1 : ADD
+on_b0 = on_b0_3 v7 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+on_b1_1 = v7 : 9 MUL
+on_b1 = v6 on_b1_1 : ADD 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD

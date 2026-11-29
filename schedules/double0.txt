@@ -1,15 +1,16 @@
 # double0, run 64 times
-in z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm inv
-out z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 nx0 nx1 ny0 ny1 pp_ pm_
-v38_1 = x0 : DUP MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
-v38_2 = x1 : DUP MUL
-v38 = v38_1 v38_2 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-v39 = x0 x1 : MUL 2MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-m0_1 = v38 y0 : MUL
-m0_2 = v39 y1 : MUL
+in z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g k0_g k1_g yq_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d k0_d k1_d yq_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b k0_b k1_b yq_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm inv
+out z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g k0_g k1_g yq_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d k0_d k1_d yq_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b k0_b k1_b yq_b x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 nx0 nx1 ny0 ny1 pp_ pm_
+v47 = x0 x1 : ADD
+v48_1 = x0 : 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 ADD
+v48 = v48_1 x1 : SUB
+v49 = v47 v48 : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+v50 = x0 x1 : MUL 2MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+m0_1 = v49 y0 : MUL
+m0_2 = v50 y1 : MUL
 m0 = m0_1 m0_2 : ADD
-m1_1 = v39 y0 : MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
-m1_2 = v38 y1 : MUL
+m1_1 = v50 y0 : MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD
+m1_2 = v49 y1 : MUL
 m1 = m1_1 m1_2 : SUB
 l0 = m0 inv : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
 l1 = m1 inv : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
