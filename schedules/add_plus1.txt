@@ -52,5 +52,5 @@ odd_6 = l1 uxz_d : MUL
 odd = odd_5 odd_6 : SUB 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
 line = yp_d odd : ADD
 line_neg = yp_d odd : SUB
-pp_ = pp line : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-pm_ = pm line_neg : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+pp_ = pp line : MUL
+pm_ = pm line_neg : MUL

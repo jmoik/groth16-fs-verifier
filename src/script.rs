@@ -167,8 +167,11 @@ fn pair_program(
     );
     let at_z = program.sop(vec![(1, Term::Lin(y_p)), (1, Term::Lin(odd))], true);
     let at_minus_z = program.sop(vec![(1, Term::Lin(y_p)), (-1, Term::Lin(odd))], true);
-    let next_plus = program.sop(vec![(1, Term::Mul(p_plus, at_z))], true);
-    let next_minus = program.sop(vec![(1, Term::Mul(p_minus, at_minus_z))], true);
+    // Pair 1 leaves P+, P- unreduced for pair 2 to multiply and reduce once
+    // (pair 0 absorbs the unreduced square or residue product the same way).
+    let reduce_p = pair != 1;
+    let next_plus = program.sop(vec![(1, Term::Mul(p_plus, at_z))], reduce_p);
+    let next_minus = program.sop(vec![(1, Term::Mul(p_minus, at_minus_z))], reduce_p);
     program.name(
         &[m.0, m.1, slope.0, slope.1, nx.0, nx.1, c0.0, c0.1, ny.0, ny.1, odd, at_z, at_minus_z, next_plus, next_minus],
         "m0 m1 l0 l1 nx0 nx1 c0 c1 ny0 ny1 odd line line_neg pp_ pm_",
@@ -398,24 +401,24 @@ fn psi_program() -> PsiProgram {
     }
 }
 
-/// `P+ <- P+^2, P- <- P-^2`.
+/// `P+ <- P+^2, P- <- P-^2` (unreduced; the immediately following `double0` reduces).
 fn square_program() -> (Program, Vec<V>) {
     let (mut program, inputs) = bounded(2, &[0, 1]);
     program.name(&inputs, "pp pm");
-    let a = program.sop(vec![(1, Term::Mul(inputs[0], inputs[0]))], true);
-    let b = program.sop(vec![(1, Term::Mul(inputs[1], inputs[1]))], true);
+    let a = program.sop(vec![(1, Term::Mul(inputs[0], inputs[0]))], false);
+    let b = program.sop(vec![(1, Term::Mul(inputs[1], inputs[1]))], false);
     program.name(&[a, b], "pp_ pm_");
     (program, vec![a, b])
 }
 
 /// Multiply the running product by two of `Cp, Cm, TP, TM`: `picks` are the
 /// offsets from `Cp` of the factors for `P+` and `P-`.
-fn factor_program(picks: [usize; 2]) -> (Program, Vec<V>) {
+fn factor_program(picks: [usize; 2], reduce: bool) -> (Program, Vec<V>) {
     let count = 6 + 3 * BLOCK + 2;
     let (mut program, inputs) = bounded(count, &[count - 2, count - 1]);
     program.name(&inputs, &format!("cp cm tp tm z3 uz3 {} pp pm", pair_names()));
-    let a = program.sop(vec![(1, Term::Mul(inputs[count - 2], inputs[picks[0]]))], true);
-    let b = program.sop(vec![(1, Term::Mul(inputs[count - 1], inputs[picks[1]]))], true);
+    let a = program.sop(vec![(1, Term::Mul(inputs[count - 2], inputs[picks[0]]))], reduce);
+    let b = program.sop(vec![(1, Term::Mul(inputs[count - 1], inputs[picks[1]]))], reduce);
     program.name(&[a, b], "pp_ pm_");
     let mut outputs = inputs[..count - 2].to_vec();
     outputs.extend([a, b]);
@@ -929,9 +932,9 @@ pub fn listings() -> Vec<(String, String)> {
         ("frob1_eval".into(), frob1_eval_program(), 3),
         ("setup_back".into(), setup_back_program(), 1),
         ("square".into(), square_program(), count(Op::Square)),
-        ("residue_plus".into(), factor_program([1, 0]), count(Op::Residue(1))),
-        ("residue_minus".into(), factor_program([0, 1]), count(Op::Residue(-1))),
-        ("tail".into(), factor_program([2, 3]), 1),
+        ("residue_plus".into(), factor_program([1, 0], false), count(Op::Residue(1))),
+        ("residue_minus".into(), factor_program([0, 1], false), count(Op::Residue(-1))),
+        ("tail".into(), factor_program([2, 3], true), 1),
         ("group_end".into(), group_end_program(), schedule.groups),
         ("comb_first".into(), comb_first_program(), BITS),
         ("comb_second".into(), comb_second_program(), BITS),

@@ -341,11 +341,25 @@ def check(name):
 
 
 def pair_copy(base, pair):
-    """Pair 0's code with the reads of pair 0's block moved to pair `pair`'s, BLOCK items further up."""
+    """Pair 0's code with the reads of pair 0's block moved to pair `pair`'s, BLOCK items further up.
+    Pair 1 leaves pp_ and pm_ unreduced, so its two MODs on pp_ and pm_ are dropped."""
     listing = Listing(f'{base}0')
     values = Values(listing.ins)
     st, alt, out = list(values.ins), [], []
-    for t in tokens(open(os.path.join(DIR, f'{base}0.asm')).read()):
+    toks = tokens(open(os.path.join(DIR, f'{base}0.asm')).read())
+    drop_mods = set()
+    if pair == 1:
+        # Locate the MODs that produce the final two outputs (pp_, pm_).
+        states = values.run(toks, values.ins)
+        final_pp, final_pm = states[-1][0][-2], states[-1][0][-1]
+        for i, t in enumerate(toks):
+            if t == ('op', 'MOD') and states[i + 1][0][-1] in (final_pp, final_pm):
+                drop_mods.add(i - 1)
+                drop_mods.add(i)
+    for i, t in enumerate(toks):
+        if i in drop_mods:
+            values.step(st, alt, t)
+            continue
         if t[0] == 'pick' and 2 <= len(st) - 1 - t[1] < 2 + 3 * BLOCK:
             out.append(('pick', t[1] - BLOCK * pair))
         else:

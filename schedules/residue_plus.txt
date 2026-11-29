@@ -1,5 +1,5 @@
 # residue_plus, run 9 times
 in cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm
 out cp cm tp tm z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp_ pm_
-pp_ = pp cm : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
-pm_ = pm cp : MUL 0x47fd7cd8168c203c8dca7168916a81975d588181b64550b829a031e1724e6430 MOD
+pp_ = pp cm : MUL
+pm_ = pm cp : MUL
