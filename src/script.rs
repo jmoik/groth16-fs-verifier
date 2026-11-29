@@ -361,8 +361,8 @@ pub(crate) const ROWS: usize = 4;
 pub(crate) const BITS: usize = 64;
 /// Stored table entries: the other half are their negatives.
 const ENTRIES: usize = 1 << (ROWS - 1);
-/// Main-stack items of the comb data: the packed rows `M`, the table, the mask.
-const COMB_DATA: usize = 2 + 2 * ENTRIES;
+/// Main-stack items of the comb data: the table and the top-bit mask (`M` lives on the altstack).
+const COMB_DATA: usize = 1 + 2 * ENTRIES;
 /// Distance in bits between two rows in `M`.
 const SPACING: usize = BITS + 1;
 
@@ -1099,25 +1099,27 @@ fn comb_data(out: &mut Vec<u8>, key: &Key) {
         push_number(out, &(&entry[0] + p()));
         push_number(out, &(&entry[1] + p()));
     }
-    let mask = (0..ROWS).fold(BigUint::zero(), |acc, i| acc + (BigUint::one() << (SPACING * i + 1)));
+    // Top-bit mask at bit (BITS - 1) + 1 + i * SPACING = BITS + i * SPACING:
+    // shifting M left by 1 each round reads columns 63..0 with a constant shift.
+    let mask = (0..ROWS).fold(BigUint::zero(), |acc, i| acc + (BigUint::one() << (BITS + SPACING * i)));
     push_number(out, &mask);
+    // Bring M to the top so the caller can move it to the altstack.
+    push_index(out, 1 + 2 * ENTRIES);
+    out.push(OP_ROLL);
 }
 
 /// Push the table entry of a comb column on top of the accumulator `x, y`,
-/// which sits `above` items over the comb data.
+/// consuming `M` on top of `x, y` and saving `2M` to the altstack.
 ///
-/// The column's bits of `2M` are masked and reduced modulo `2^SPACING - 2`,
-/// where `2^SPACING = 2`, which yields twice the table index `Σ 2^i b_i`.
-/// The entry is selected by `OP_PICK` with a computed depth.
-fn comb_select(out: &mut Vec<u8>, column: usize, above: usize) {
-    push_index(out, above + 3 + 2 * ENTRIES);
-    out.push(OP_PICK);
-    if column != 0 {
-        push_index(out, column);
-        out.push(OP_RSHIFT);
-    }
+/// The top-bit column of `M` is masked, shifted right by `BITS - 1`, and
+/// reduced modulo `2^SPACING - 2`, yielding twice the table index `Σ 2^i b_i`.
+/// Because `M` shifts left by 1 each round, every comb round is identical.
+fn comb_select(out: &mut Vec<u8>, above: usize) {
+    out.extend([OP_DUP, OP_2MUL, OP_TOALTSTACK]);
     push_index(out, above + 3);
     out.extend([OP_PICK, OP_AND]);
+    push_index(out, BITS - 1);
+    out.push(OP_RSHIFT);
     push_number(out, &((BigUint::one() << SPACING) - 2u32));
     out.push(OP_MOD);
     // Index d >= ENTRIES selects the negative of entry 2 ENTRIES - 1 - d.
@@ -1128,8 +1130,8 @@ fn comb_select(out: &mut Vec<u8>, column: usize, above: usize) {
     out.extend([OP_SWAP, OP_SUB]);
     push_index(out, above + 5);
     out.extend([OP_ADD, OP_DUP, OP_PICK, OP_SWAP, OP_1SUB, OP_PICK]);
-    push_number(out, &(p() * 3u32));
-    out.extend([OP_SWAP, OP_SUB, OP_ELSE]);
+    push_number(out, &p());
+    out.extend([OP_3, OP_MUL, OP_SWAP, OP_SUB, OP_ELSE]);
     push_index(out, above + 5);
     out.extend([OP_ADD, OP_DUP, OP_PICK, OP_SWAP, OP_1SUB, OP_PICK, OP_ENDIF]);
 }
@@ -1260,12 +1262,13 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
     };
     s.part("public input and comb table", |out| {
         comb_data(out, &key);
-        // Unpack the first segment's step inverses on the altstack before pushing
-        // the comb accumulator and acc over them.
+        // Unpack the first segment's step inverses on the altstack, then push
+        // acc, M, cy, cx over them (cx on top).
         unpack_hints(out);
+        out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK]);
         push_number(out, &key.start[0]);
         push_number(out, &key.start[1]);
-        out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
+        out.extend([OP_TOALTSTACK, OP_TOALTSTACK]);
     });
     let fp2_conj_mul = scheduled("fp2_conj_mul");
     s.part("setup", |out| {
@@ -1449,18 +1452,18 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
 
     // A tangent step starts with a comb round. Every step takes one hinted
     // inverse for the round and the three pairs; the derived inverses wait on
-    // the altstack.
-    let mut column = BITS;
-    let mut step = |s: &mut Builder, chord: bool, label: &'static str, fragment: &[Vec<u8>; 3]| {
+    // the altstack. Altstack invariant between steps (top to bottom): cx, cy, M, acc, h...
+    let step = |s: &mut Builder, chord: bool, label: &'static str, fragment: &[Vec<u8>; 3]| {
         if !chord {
-            column -= 1;
             s.part("vk_x comb", |out| {
-                out.extend([OP_FROMALTSTACK, OP_FROMALTSTACK]);
-                comb_select(out, column, 1 + STATE);
+                out.extend([OP_FROMALTSTACK; 3]);
+                comb_select(out, 1 + STATE);
                 out.extend(&comb_first);
             });
             s.part("step inverses", |out| {
-                out.extend([OP_FROMALTSTACK, OP_FROMALTSTACK, OP_SWAP, OP_TOALTSTACK]);
+                // Altstack top: 2M, acc, h. Keep 2M over acc and leave h on top.
+                out.extend([OP_FROMALTSTACK; 3]);
+                out.extend([OP_SWAP, OP_TOALTSTACK, OP_SWAP, OP_TOALTSTACK]);
                 out.extend(&inverse[0]);
                 out.extend([OP_1, OP_EQUALVERIFY]);
             });
@@ -1471,9 +1474,9 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             });
         } else {
             s.part("step inverses", |out| {
-                // The comb accumulator and acc sit over the hint.
-                out.extend([OP_FROMALTSTACK; 4]);
-                out.extend([OP_SWAP, OP_TOALTSTACK].repeat(3));
+                // cx, cy, M, acc sit over the hint.
+                out.extend([OP_FROMALTSTACK; 5]);
+                out.extend([OP_SWAP, OP_TOALTSTACK].repeat(4));
                 out.extend(&inverse[1]);
                 out.extend([OP_1, OP_EQUALVERIFY]);
                 // Keep (dx0_0, dx1_0, inv0) on the main stack; push pairs 1 and 2 to altstack.
@@ -1520,23 +1523,25 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
                 step(&mut s, true, "chord steps", &add[if sign > 0 { 0 } else { 1 }]);
             }
             Op::GroupEnd => s.part("group boundaries", |out| {
-                // The six class coefficients arrive as one item of 32-byte limbs.
-                out.extend([OP_FROMALTSTACK; 4]);
+                // Altstack top: cx, cy, M, acc, g_chunk. Tuck M onto altstack during group_end.
+                out.extend([OP_FROMALTSTACK; 5]);
+                out.extend([OP_ROT, OP_TOALTSTACK]);
                 unpack6(out);
                 out.extend(&group_end);
-                // Unpack the next segment's step inverses before pushing cx, cy, acc back.
+                out.push(OP_FROMALTSTACK);
+                // Unpack the next segment's step inverses before pushing acc, M, cy, cx back.
                 unpack_hints(out);
-                out.extend([OP_TOALTSTACK; 3]);
+                out.extend([OP_SWAP, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
             }),
             Op::Tail => s.part("tail factors", |out| out.extend(&tail)),
         }
     }
 
     s.part("final checks", |out| {
-        // Stack: [vx(0), vy(1), comb_data(2..20), rhs(20), rho(21), ..., pp(76), pm(77)]
-        out.extend([OP_FROMALTSTACK; 3]);
-        // Top is [..., cx(78), cy(79), acc(80)]. Save acc for the final OP_EQUAL check.
-        out.push(OP_TOALTSTACK);
+        // Stack: [vx(0), vy(1), comb_data(2..19), rhs(19), rho(20), ..., pp(75), pm(76)]
+        // Altstack top: cx, cy, M, acc -> drop M and save acc for the final OP_EQUAL check.
+        out.extend([OP_FROMALTSTACK; 4]);
+        out.extend([OP_TOALTSTACK, OP_DROP]);
         let state = 2 + COMB_DATA + 1;
         let rem = FINAL_INPUTS - 3;
         // 1. Check cy == vy and cx == vx (stack size 80 -> 79 -> 78).
