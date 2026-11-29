@@ -364,8 +364,8 @@ pub(crate) const ROWS: usize = 4;
 pub(crate) const BITS: usize = 64;
 /// Stored table entries: the other half are their negatives.
 const ENTRIES: usize = 1 << (ROWS - 1);
-/// Main-stack items of the comb data: the table and the top-bit mask (`M` lives on the altstack).
-const COMB_DATA: usize = 1 + 2 * ENTRIES;
+/// Main-stack items of the comb data: the table, `3p`, and the top-bit mask (`M` lives on the altstack).
+const COMB_DATA: usize = 2 + 2 * ENTRIES;
 /// Distance in bits between two rows in `M`.
 const SPACING: usize = BITS + 1;
 
@@ -1104,6 +1104,9 @@ fn comb_data(out: &mut Vec<u8>, key: &Key) {
         push_number(out, &(&entry[0] + p()));
         push_number(out, &(&entry[1] + p()));
     }
+    // Precompute 3p once on the stack for negating comb entries (y + p -> 3p - (y + p) = 2p - y).
+    push_number(out, &p());
+    out.extend([OP_3, OP_MUL]);
     // Top-bit mask at bit BITS + i * SPACING = ((2^65 + 1)(2^130 + 1)) << 64 (14 B vs 34 B push).
     out.push(OP_1);
     push_index(out, SPACING);
@@ -1113,7 +1116,7 @@ fn comb_data(out: &mut Vec<u8>, key: &Key) {
     push_index(out, BITS);
     out.push(OP_LSHIFT);
     // Bring M to the top so the caller can move it to the altstack.
-    push_index(out, 1 + 2 * ENTRIES);
+    push_index(out, 2 + 2 * ENTRIES);
     out.push(OP_ROLL);
 }
 
@@ -1137,11 +1140,11 @@ fn comb_select(out: &mut Vec<u8>, above: usize) {
     out.extend([OP_GREATERTHANOREQUAL, OP_IF]);
     push_index(out, 2 * (2 * ENTRIES - 1));
     out.extend([OP_SWAP, OP_SUB]);
-    push_index(out, above + 5);
+    push_index(out, above + 6);
     out.extend([OP_ADD, OP_DUP, OP_PICK, OP_SWAP, OP_1SUB, OP_PICK]);
-    push_number(out, &p());
-    out.extend([OP_3, OP_MUL, OP_SWAP, OP_SUB, OP_ELSE]);
     push_index(out, above + 5);
+    out.extend([OP_PICK, OP_SWAP, OP_SUB, OP_ELSE]);
+    push_index(out, above + 6);
     out.extend([OP_ADD, OP_DUP, OP_PICK, OP_SWAP, OP_1SUB, OP_PICK, OP_ENDIF]);
 }
 
