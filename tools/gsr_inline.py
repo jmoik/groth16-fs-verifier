@@ -156,6 +156,7 @@ def main_():
     while True:
         instr, visits, main_occ, occ = stats(bodies, main)
         ranked = []
+        # 1. Global inlining of declaration k.
         for k, body in enumerate(bodies):
             body_len = len(encode([], body))
             ref_len = 1 + len(cs(k))
@@ -163,14 +164,59 @@ def main_():
             direct = sum(1 for x in body if x[0] == "op")
             saved = BASE * (visits[k] + main_occ[k] * direct)
             if saved > 0:
-                ranked.append((saved / max(added, 1), k))
+                ranked.append((saved / max(added, 0.5), "global", k, -1))
+        # 2. Selective inlining of declaration k inside one hot caller j.
+        for j, body in enumerate(bodies):
+            if visits[j] == 0:
+                continue
+            counts = {}
+            for x in body:
+                if x[0] == "ref":
+                    counts[x[1]] = counts.get(x[1], 0) + 1
+            for k, cnt in counts.items():
+                if occ[k] == cnt:
+                    continue
+                body_len = len(encode([], bodies[k]))
+                ref_len = 1 + len(cs(k))
+                added = cnt * (body_len - ref_len)
+                saved = BASE * cnt * visits[j]
+                if saved > 0:
+                    ranked.append((saved / max(added, 0.5), "sel", k, j))
+        # 3. Selective inlining of one occurrence of declaration k in main.
+        mcounts = {}
+        for x in main:
+            if x[0] == "ref":
+                mcounts[x[1]] = mcounts.get(x[1], 0) + 1
+        for k, cnt in mcounts.items():
+            if occ[k] == cnt:
+                continue
+            body_len = len(encode([], bodies[k]))
+            ref_len = 1 + len(cs(k))
+            added = body_len - ref_len
+            direct = sum(1 for x in bodies[k] if x[0] == "op")
+            saved = BASE * (1 + direct)
+            if saved > 0:
+                ranked.append((saved / max(added, 0.5), "main1", k, -1))
         ranked.sort(reverse=True)
-        # Apply the best-ratio inlining that lowers the funded weight; a
-        # candidate that overshoots the byte slack is skipped, not final.
-        for _, k in ranked:
-            nb, nm = inline(bodies, main, k)
+        # Apply the best-ratio inlining that lowers the funded weight (or varops at equal weight).
+        for _, kind, k, j in ranked:
+            if kind == "global":
+                nb, nm = inline(bodies, main, k)
+            elif kind == "sel":
+                nb = [list(b) for b in bodies]
+                nb[j] = [y for x in nb[j] for y in (bodies[k] if x[0] == "ref" and x[1] == k else [x])]
+                nm = main
+            else:
+                nb = bodies
+                nm, done = [], False
+                for x in main:
+                    if not done and x[0] == "ref" and x[1] == k:
+                        nm.extend(bodies[k])
+                        done = True
+                    else:
+                        nm.append(x)
             f = funded(len(encode(nb, nm)), charge(nb, nm))
-            if f[0] < best[0]:
+            if f[0] < best[0] or (f[0] == best[0] and f[2] < best[2]):
                 bodies, main, best = nb, nm, f
                 steps += 1
                 break

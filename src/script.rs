@@ -1070,8 +1070,10 @@ fn comb_data(out: &mut Vec<u8>, key: &Key) {
 fn comb_select(out: &mut Vec<u8>, column: usize, above: usize) {
     push_index(out, above + 3 + 2 * ENTRIES);
     out.push(OP_PICK);
-    push_index(out, column);
-    out.push(OP_RSHIFT);
+    if column != 0 {
+        push_index(out, column);
+        out.push(OP_RSHIFT);
+    }
     push_index(out, above + 3);
     out.extend([OP_PICK, OP_AND]);
     push_number(out, &((BigUint::one() << SPACING) - 2u32));
@@ -1079,13 +1081,15 @@ fn comb_select(out: &mut Vec<u8>, column: usize, above: usize) {
     // Index d >= ENTRIES selects the negative of entry 2 ENTRIES - 1 - d.
     out.push(OP_DUP);
     push_index(out, 2 * ENTRIES);
-    out.extend([OP_GREATERTHANOREQUAL, OP_TUCK, OP_IF]);
+    out.extend([OP_GREATERTHANOREQUAL, OP_IF]);
     push_index(out, 2 * (2 * ENTRIES - 1));
-    out.extend([OP_SWAP, OP_SUB, OP_ENDIF]);
-    push_index(out, above + 6);
-    out.extend([OP_ADD, OP_DUP, OP_PICK, OP_SWAP, OP_1SUB, OP_PICK, OP_ROT, OP_IF]);
+    out.extend([OP_SWAP, OP_SUB]);
+    push_index(out, above + 5);
+    out.extend([OP_ADD, OP_DUP, OP_PICK, OP_SWAP, OP_1SUB, OP_PICK]);
     push_number(out, &(p() * 3u32));
-    out.extend([OP_SWAP, OP_SUB, OP_ENDIF]);
+    out.extend([OP_SWAP, OP_SUB, OP_ELSE]);
+    push_index(out, above + 5);
+    out.extend([OP_ADD, OP_DUP, OP_PICK, OP_SWAP, OP_1SUB, OP_PICK, OP_ENDIF]);
 }
 
 /// The verifier script for a verifying key with one public input. It leaves
@@ -1259,7 +1263,8 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             });
             s.part("vk_x comb", |out| {
                 out.extend(&comb_second);
-                out.extend([OP_TOALTSTACK; 5]);
+                // Keep inv0 on the main stack; push cy_, cx_, inv2, inv1 to altstack.
+                out.extend([OP_TOALTSTACK; 4]);
             });
         } else {
             s.part("step inverses", |out| {
@@ -1268,12 +1273,15 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
                 out.extend([OP_SWAP, OP_TOALTSTACK].repeat(3));
                 out.extend(&inverse[1]);
                 out.extend([OP_1, OP_EQUALVERIFY]);
-                out.extend([OP_TOALTSTACK; 3]);
+                // Keep inv0 on the main stack; push inv2, inv1 to altstack.
+                out.extend([OP_TOALTSTACK; 2]);
             });
         }
         s.part(label, |out| {
-            for pair in fragment {
-                out.push(OP_FROMALTSTACK);
+            for (k, pair) in fragment.iter().enumerate() {
+                if k > 0 {
+                    out.push(OP_FROMALTSTACK);
+                }
                 out.extend(pair);
             }
         });
