@@ -1,4 +1,4 @@
-# comb_second, run 65 times
+# comb_second, run 64 times
 in cx cy ex n1 d1 d2 dd inv3 inv0 inv1 inv2
 out inv0 inv1 inv2 cx_ cy_
 v11 = inv3 dd : MUL

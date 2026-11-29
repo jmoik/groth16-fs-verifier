@@ -1,4 +1,4 @@
-# comb_first, run 65 times
+# comb_first, run 64 times
 in cx cy ex ey
 out cx cy ex n1 d1 d2 dd n3
 n1 = ey cy : SUB

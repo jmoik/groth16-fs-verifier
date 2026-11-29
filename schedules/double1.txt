@@ -1,4 +1,4 @@
-# double1, run 65 times
+# double1, run 64 times
 in z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0 x1 y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm inv
 out z3 uz3 xz_g uxz_g yp_g qx0_g qx1_g qy0_g qy1_g xz_d uxz_d yp_d qx0_d qx1_d qy0_d qy1_d xz_b uxz_b yp_b qx0_b qx1_b qy0_b qy1_b x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 nx0 nx1 ny0 ny1 pp_ pm_
 v38_1 = x0 : DUP MUL 0x0c02fe74e39d2cb4dd4cd23017dfa5ecea490f9dd22601c0ad8a05d586c430f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f ADD

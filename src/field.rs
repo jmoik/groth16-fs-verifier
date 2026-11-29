@@ -11,9 +11,11 @@ use num_traits::{One, Zero};
 pub const X: u64 = 4_965_661_367_192_848_881;
 
 /// `6x + 2` in signed binary, most significant digit first, without its
-/// leading 1: the optimal ate Miller loop.
-pub const ATE_NAF: [i8; 65] = [
-    0, -1, 0, 1, 0, 0, 0, -1, 0, -1, 0, 0, 0, -1, 0, 1, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1, 0,
+/// leading 1: the optimal ate Miller loop. Using `1, 1` instead of the NAF
+/// `1, 0, -1` for the top `3` saves one doubling step with the same 21
+/// nonzero digits.
+pub const ATE_NAF: [i8; 64] = [
+    1, 0, 1, 0, 0, 0, -1, 0, -1, 0, 0, 0, -1, 0, 1, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1, 0,
     0, -1, 0, 0, 0, 0, -1, 0, 1, 0, 0, 0, -1, 0, -1, 0, 0, 1, 0, 0, 0, -1, 0, 0, -1, 0, 1, 0, 1, 0, 0, 0,
 ];
 

@@ -295,10 +295,10 @@ pub(crate) fn inverse_program(chord: bool) -> (Program, Vec<V>) {
 // ---------------------------------------------------------------------------
 // The vk_x comb.
 
-/// One public input is split into four rows of 65 bits, and one column of
-/// the rows indexes a 16-entry table: 65 rounds, one in each tangent step.
+/// One public input is split into four rows of 64 bits, and one column of
+/// the rows indexes a 16-entry table: 64 rounds, one in each tangent step.
 pub(crate) const ROWS: usize = 4;
-pub(crate) const BITS: usize = 65;
+pub(crate) const BITS: usize = 64;
 /// Stored table entries: the other half are their negatives.
 const ENTRIES: usize = 1 << (ROWS - 1);
 /// Main-stack items of the comb data: the packed rows `M`, the table, the mask.

@@ -1,4 +1,4 @@
-# inverse_tangent, run 65 times
+# inverse_tangent, run 64 times
 in y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm cx cy ex n1 d1 d2 dd n3 h
 out y0 y1 x0_2 x1_2 y0_2 y1_2 x0_3 x1_3 y0_3 y1_3 pp pm cx cy ex n1 d1 d2 dd inv3 inv0 inv1 inv2 check
 v44_1 = y0 : DUP MUL
