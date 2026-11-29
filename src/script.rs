@@ -218,12 +218,6 @@ fn add_program(sign: i64, pair: usize) -> PairProgram {
     )
 }
 
-/// `3/2`, the tangent slope's constant, which a tangent's derived inverses
-/// carry: the script multiplies the hint by it.
-pub(crate) fn tangent_scale() -> BigUint {
-    (p() + 3u32) / 2u32
-}
-
 /// Main-stack items of a comb round between its two halves:
 /// `x, y, ex, n1, d1, d2, D` (see [`comb_first_program`]).
 pub(crate) const COMB_ITEMS: usize = 7;
@@ -278,9 +272,9 @@ pub(crate) fn inverse_program(chord: bool) -> (Program, Vec<V>) {
     }
     let n3 = inputs[count - 2];
     let n012 = program.sop(vec![(1, Term::Mul(n01, norms[2]))], true);
-    let comb_inverse = program.sop_pinned(vec![(1, Term::Mul(h, n012))]);
-    let scaled = program.sop(vec![(1, Term::MulConst(h, tangent_scale()))], true);
-    let u = program.sop_pinned(vec![(1, Term::Mul(scaled, n3))]);
+    // h = 1 / (2 n0 n1 n2 n3), so 2 h n012 = 1 / n3 and 3 h n3 = (3/2) / (n0 n1 n2).
+    let comb_inverse = program.sop_pinned(vec![(2, Term::Mul(h, n012))]);
+    let u = program.sop_pinned(vec![(3, Term::Mul(h, n3))]);
     let t = program.sop_pinned(vec![(1, Term::Mul(u, norms[2]))]);
     let i0 = program.sop_pinned(vec![(1, Term::Mul(t, norms[1]))]);
     let i1 = program.sop_pinned(vec![(1, Term::Mul(t, norms[0]))]);

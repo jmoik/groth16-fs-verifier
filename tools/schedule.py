@@ -268,9 +268,9 @@ def window(values, toks, before, after):
     return text, {n: x for x, n in reads.items()}, {n: c for c, n in number.items()}, k
 
 
-def solve(text):
+def solve(text, cost_mode='bytes'):
     try:
-        p = subprocess.run([GSR, 'schedule', '/dev/stdin', '--asm', '--beam', '300'], input=text,
+        p = subprocess.run([GSR, 'schedule', '/dev/stdin', '--asm', '--beam', '300', '--cost', cost_mode], input=text,
                            capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return None
@@ -294,6 +294,7 @@ def improve(listing, toks, seconds, seed):
     values = Values(listing.ins)
     rng = random.Random(seed)
     per_byte = 1e4 / listing.runs
+    cost_mode = 'varops' if per_byte < 500 else 'bytes'
     best = cost(values, toks, values.ins, (), per_byte)
     seen, stale, end = set(), 0, time.time() + seconds
     with cf.ThreadPoolExecutor(os.cpu_count()) as pool:
@@ -311,7 +312,7 @@ def improve(listing, toks, seconds, seed):
                 if w and w[0] not in seen:
                     seen.add(w[0])
                     jobs.append((i, j, w))
-            found = list(pool.map(lambda job: solve(job[2][0]), jobs))
+            found = list(pool.map(lambda job: solve(job[2][0], cost_mode), jobs))
             gained = 0
             for (i, j, w), text in sorted(zip(jobs, found), key=lambda x: -x[0][0]):
                 if not text:
