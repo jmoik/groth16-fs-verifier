@@ -231,7 +231,9 @@ def main_():
             if f[0] < cur_f or (f[0] == cur_f and (f[1] < cur_w or (f[1] == cur_w and f[2] < cur_v))):
                 db = f[3] - cur_b
                 dv = cur_v - f[2]
-                ratio = (dv / db) if db > 0 else (1e12 + dv - db * 1e6)
+                # Cap useful varops savings at the byte frontier so large moves do not overshoot W == V.
+                eff_dv = min(dv, max(0, cur_v - (f[1] * 10_000 - 500_000)))
+                ratio = (eff_dv / db) if db > 0 else (1e12 + dv - db * 1e6)
                 key = (ratio, -f[0], dv)
                 if best_move is None or key > best_move[0]:
                     best_move = (key, nb, nm, f)
