@@ -88,13 +88,9 @@ impl Pair {
 
 /// `Q <- psi(Q)` for every pair.
 fn psi(pairs: &mut [Pair], fragment: &PsiProgram) {
-    let mut inputs = vec![BigUint::zero(); 3 * BLOCK + 2];
-    for (k, pair) in pairs.iter().enumerate() {
-        inputs[k * FIXED + 3..k * FIXED + 7].clone_from_slice(&pair.q);
-    }
-    let values = fragment.program.eval(&inputs);
-    for (pair, image) in pairs.iter_mut().zip(&fragment.image) {
-        pair.q = std::array::from_fn(|i| values[image[i].0].clone());
+    for pair in pairs.iter_mut() {
+        let values = fragment.program.eval(&pair.q);
+        pair.q = std::array::from_fn(|i| values[fragment.image[i].0].clone());
     }
 }
 

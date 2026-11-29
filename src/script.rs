@@ -375,32 +375,25 @@ fn psi_terms(point: [Fp2V; 2]) -> [Terms; 2] {
     })
 }
 
-/// Replace each pair's `Q` by `psi(Q)`. Inputs and outputs: the pair items,
-/// `P+, P-`.
+/// Replace one point `Q` on top of the stack by `psi(Q)`. Inputs and outputs:
+/// `qx0, qx1, qy0, qy1`.
 pub(crate) struct PsiProgram {
     pub(crate) program: Program,
     outputs: Vec<V>,
-    pub(crate) image: [[V; 4]; 3],
+    pub(crate) image: [V; 4],
 }
 
 fn psi_program() -> PsiProgram {
-    let (mut program, inputs) = bounded(3 * BLOCK + 2, &[3 * BLOCK, 3 * BLOCK + 1]);
-    program.name(&inputs, &format!("{} pp pm", pair_names()));
-    let mut outputs = inputs.clone();
-    let image = std::array::from_fn(|k| {
-        let b = &inputs[k * FIXED..];
-        let [tx, ty] = psi_terms([(b[3], b[4]), (b[5], b[6])]);
-        let x = fp2_sum(&mut program, vec![tx], true);
-        let y = fp2_sum(&mut program, vec![ty], true);
-        let image = [x.0, x.1, y.0, y.1];
-        let w = ["g", "d", "b"][k];
-        program.name(&image, &format!("qx0_{w}_ qx1_{w}_ qy0_{w}_ qy1_{w}_"));
-        outputs[k * FIXED + 3..k * FIXED + 7].copy_from_slice(&image);
-        image
-    });
+    let (mut program, inputs) = bounded(4, &[]);
+    program.name(&inputs, "qx0 qx1 qy0 qy1");
+    let [tx, ty] = psi_terms([(inputs[0], inputs[1]), (inputs[2], inputs[3])]);
+    let x = fp2_sum(&mut program, vec![tx], true);
+    let y = fp2_sum(&mut program, vec![ty], true);
+    let image = [x.0, x.1, y.0, y.1];
+    program.name(&image, "qx0_ qx1_ qy0_ qy1_");
     PsiProgram {
         program,
-        outputs,
+        outputs: image.to_vec(),
         image,
     }
 }
@@ -933,7 +926,7 @@ pub fn listings() -> Vec<(String, String)> {
         ("final".into(), final_program(), 1),
     ];
     let Fragments { double, add: [plus, minus], psi } = Fragments::new();
-    all.push(("psi".into(), (psi.program, psi.outputs), 2));
+    all.push(("psi".into(), (psi.program, psi.outputs), 6));
     let pairs = [("double", double, doubles), ("add_plus", plus, adds(1)), ("add_minus", minus, adds(-1))];
     for (name, programs, runs) in pairs {
         for (k, pair) in programs.into_iter().enumerate() {
@@ -1180,7 +1173,15 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             }),
             Op::Add(sign) => step(&mut s, true, "chord steps", &add[if sign > 0 { 0 } else { 1 }]),
             Op::PostAdd(sign) => {
-                s.part("psi", |out| out.extend(&psi));
+                s.part("psi", |out| {
+                    out.extend([OP_TOALTSTACK; 14]);
+                    out.extend(&psi);
+                    out.extend([OP_TOALTSTACK; 7]);
+                    out.extend(&psi);
+                    out.extend([OP_TOALTSTACK; 7]);
+                    out.extend(&psi);
+                    out.extend([OP_FROMALTSTACK; 28]);
+                });
                 step(&mut s, true, "chord steps", &add[if sign > 0 { 0 } else { 1 }]);
             }
             Op::GroupEnd => s.part("group boundaries", |out| {
