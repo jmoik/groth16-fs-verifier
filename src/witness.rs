@@ -263,6 +263,7 @@ pub(crate) fn prove(
     let start = poly::class_poly(&gc, -1);
     let (mut current, mut value) = (start.clone(), start);
     let mut hints: Vec<Vec<u8>> = Vec::new();
+    let mut group_hs: Vec<BigUint> = Vec::new();
     let mut relations: Vec<Poly> = Vec::new();
     let multiply = |current: &mut Poly, value: &mut Poly, factor: &Poly| {
         *current = poly::mul(current, factor);
@@ -271,7 +272,7 @@ pub(crate) fn prove(
     let mut comb = Comb::new(&key, input);
     let inverse = [inverse_program(false), inverse_program(true)];
     let mut walk = |pairs: &mut Vec<Pair>,
-                    hints: &mut Vec<Vec<u8>>,
+                    group_hs: &mut Vec<BigUint>,
                     current: &mut Poly,
                     value: &mut Poly,
                     fragment: &[PairProgram; 3],
@@ -287,7 +288,7 @@ pub(crate) fn prove(
                 .expect("a walk of a point of order r has no exceptional step");
             (hint, inverses)
         };
-        hints.push(item(&hint));
+        group_hs.push(hint);
         for ((pair, inverse), fragment) in pairs.iter_mut().zip(&inverses).zip(fragment) {
             let line = pair.step(fragment, inverse);
             multiply(current, value, &line);
@@ -301,7 +302,7 @@ pub(crate) fn prove(
             }
             Op::Double => walk(
                 &mut pairs,
-                &mut hints,
+                &mut group_hs,
                 &mut current,
                 &mut value,
                 &fragments.double,
@@ -312,7 +313,7 @@ pub(crate) fn prove(
             }
             Op::Add(digit) => walk(
                 &mut pairs,
-                &mut hints,
+                &mut group_hs,
                 &mut current,
                 &mut value,
                 fragments.add(digit),
@@ -322,7 +323,7 @@ pub(crate) fn prove(
                 psi(&mut pairs, &fragments.psi);
                 walk(
                     &mut pairs,
-                    &mut hints,
+                    &mut group_hs,
                     &mut current,
                     &mut value,
                     fragments.add(sign),
@@ -330,6 +331,8 @@ pub(crate) fn prove(
                 )
             }
             Op::GroupEnd => {
+                hints.push(pack_limbs(&group_hs));
+                group_hs.clear();
                 let hint = match &last_class {
                     Some(class) if relations.len() + 1 == schedule.groups => class.clone(),
                     _ => poly::class(&value),
@@ -337,11 +340,7 @@ pub(crate) fn prove(
                 relations.push(poly::mul(&current, &poly::class_poly(&hint, -1)));
                 current = poly::class_poly(&hint, 1);
                 value = current.clone();
-                hints.push(hint.iter().flat_map(|c| {
-                    let mut bytes = c.to_bytes_le();
-                    bytes.resize(32, 0);
-                    bytes
-                }).collect());
+                hints.push(pack_limbs(&hint));
             }
             Op::Tail => {
                 multiply(&mut current, &mut value, &poly::class_poly(&key.alpha_beta, 1));
@@ -352,6 +351,7 @@ pub(crate) fn prove(
             }
         }
     }
+    hints.push(pack_limbs(&group_hs));
     relations.push(current);
     assert_eq!([comb.x, comb.y], g1(&comb_result), "the comb ends on vk_x");
     let mut consistent = relations.iter().all(|relation| {

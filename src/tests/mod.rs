@@ -75,13 +75,10 @@ fn item_kinds() -> Vec<&'static str> {
     kinds.extend(["proof A, B, C"; 2]);
     kinds.push("public input");
     kinds.extend(["claimed vk_x"; 2]);
-    for op in &schedule.ops {
-        match op {
-            Op::Double | Op::Add(_) | Op::PostAdd(_) => kinds.push("step inverses"),
-            Op::GroupEnd => kinds.push("group classes"),
-            _ => {}
-        }
+    for _ in 0..schedule.groups {
+        kinds.extend(["step inverses", "group classes"]);
     }
+    kinds.push("step inverses");
     kinds
 }
 
@@ -336,9 +333,21 @@ fn wrong_step_inverse_rejects() {
         .collect();
     let tangent = (0..steps.len()).find(|&step| matches!(steps[step], Op::Double)).unwrap();
     let chord = (0..steps.len()).find(|&step| !matches!(steps[step], Op::Double)).unwrap();
+    let seg_lens = schedule.segment_lengths();
+    let step_loc = |step: usize| -> (usize, usize) {
+        let mut s = step;
+        for (chunk, &len) in seg_lens.iter().enumerate() {
+            if s < len {
+                return (inverses[chunk], s * 32);
+            }
+            s -= len;
+        }
+        unreachable!()
+    };
     for step in [tangent, chord] {
         let mut stack = honest.stack.clone();
-        stack[inverses[step]][0] ^= 1;
+        let (idx, offset) = step_loc(step);
+        stack[idx][offset] ^= 1;
         assert_eq!(failing_index(&vk, &stack), Some(checks[step]));
     }
 }

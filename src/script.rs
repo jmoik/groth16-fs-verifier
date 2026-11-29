@@ -965,19 +965,35 @@ impl Schedule {
         schedule
     }
 
-    /// Whether each witness item above the quotient, deepest first, enters the
-    /// transcript. Step inverses and the claimed vk_x are fixed by the hashed
-    /// items, so they are not hashed.
-    pub(crate) fn hashed(&self) -> Vec<bool> {
-        let mut out = vec![true; PROOF_ITEMS - 2];
-        out.extend([false, false]);
+    /// Number of step inverses in each segment separated by `Op::GroupEnd` (all 2 or 3).
+    #[cfg(test)]
+    pub(crate) fn segment_lengths(&self) -> Vec<usize> {
+        let mut lengths = Vec::new();
+        let mut count = 0;
         for op in &self.ops {
             match op {
-                Op::Double | Op::Add(_) | Op::PostAdd(_) => out.push(false),
-                Op::GroupEnd => out.push(true),
+                Op::Double | Op::Add(_) | Op::PostAdd(_) => count += 1,
+                Op::GroupEnd => {
+                    lengths.push(count);
+                    count = 0;
+                }
                 _ => {}
             }
         }
+        lengths.push(count);
+        lengths
+    }
+
+    /// Whether each witness item above the quotient, deepest first, enters the
+    /// transcript. Packed step-inverse chunks (one per group segment) and the
+    /// claimed vk_x are fixed by the hashed items, so they are not hashed.
+    pub(crate) fn hashed(&self) -> Vec<bool> {
+        let mut out = vec![true; PROOF_ITEMS - 2];
+        out.extend([false, false]);
+        for _ in 0..self.groups {
+            out.extend([false, true]);
+        }
+        out.push(false);
         out
     }
 }
@@ -1281,9 +1297,24 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         out.extend([OP_NOT, OP_VERIFY, OP_3, OP_EQUALVERIFY]);
         out.extend([OP_FROMALTSTACK; 7]);
     });
+    let unpack_hints = |out: &mut Vec<u8>| {
+        // Uniformly unpack a 2-limb (64B) or 3-limb (96B) step-inverse chunk
+        // onto the altstack (first step on top) so all 35 group boundaries are identical.
+        out.extend([OP_FROMALTSTACK, OP_DUP]);
+        push_index(out, 32);
+        out.extend([OP_LEFT, OP_SWAP, OP_SIZE]);
+        push_index(out, 32);
+        out.extend([OP_SUB, OP_RIGHT, OP_SIZE]);
+        push_index(out, 32);
+        out.extend([OP_GREATERTHAN, OP_IF]);
+        unpack2(out);
+        out.extend([OP_TOALTSTACK, OP_ENDIF, OP_TOALTSTACK, OP_TOALTSTACK]);
+    };
     s.part("public input and comb table", |out| {
         comb_data(out, &key);
-        // The accumulator and the comb accumulator, on top of the hints.
+        // Unpack the first segment's step inverses on the altstack before pushing
+        // the comb accumulator and acc over them.
+        unpack_hints(out);
         push_number(out, &key.start[0]);
         push_number(out, &key.start[1]);
         out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
@@ -1461,6 +1492,8 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
                 out.extend([OP_FROMALTSTACK; 4]);
                 unpack6(out);
                 out.extend(&group_end);
+                // Unpack the next segment's step inverses before pushing cx, cy, acc back.
+                unpack_hints(out);
                 out.extend([OP_TOALTSTACK; 3]);
             }),
             Op::Tail => s.part("tail factors", |out| out.extend(&tail)),
