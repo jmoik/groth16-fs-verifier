@@ -22,7 +22,7 @@ use crate::program::push_number;
 use crate::residue::residue_witness;
 use crate::script::{quotient_chunks, scheduled, Op, Schedule};
 use crate::witness::prove;
-use crate::{fold_input, labelled_script, listings, verifier_script, vk_x, witness};
+use crate::{fold_input, labelled_script, listings, verifier_script, vk_x, witness, Witness};
 
 const BUDGET: u64 = 1_000_000_000;
 const FINAL_IDENTITY_FAILS: &str =
@@ -477,4 +477,109 @@ fn schedules_are_current() {
         let verify = verify.expect("gsr: put it on the path or set GSR");
         assert!(verify.status.success(), "{stale}: {}", String::from_utf8_lossy(&verify.stderr));
     }
+}
+
+
+/// A false statement's witness with one change: the last two-step segment's
+/// inverse chunk gets a third limb, and the last class hint's item holds the
+/// next segment's inverses instead. If the script took the limb count from the
+/// chunk's size, the third limb would be read as the last class. It is not
+/// hashed, so it is chosen after the challenges, to satisfy the final identity.
+/// The last group squares once, so the identity is quadratic in the class
+/// value; bytes the reader skips, but the transcript hashes, give fresh
+/// challenges until it has a root.
+fn class_from_extra_limb(forged: &Witness) -> Vec<Vec<u8>> {
+    let schedule = Schedule::new();
+    let (nq, groups) = (quotient_chunks(schedule.quotient), schedule.groups);
+    let inverses = |j: usize| nq + 6 + 2 * j;
+    let classes = |j: usize| nq + 6 + 2 * j + 1;
+    let k = groups - 1;
+    assert_eq!(schedule.segment_lengths()[k], 2);
+    let last = schedule.ops.iter().rposition(|op| *op == Op::GroupEnd).unwrap();
+    assert_eq!(schedule.ops[last..].iter().filter(|op| **op == Op::Square).count(), 1);
+    let p = p();
+    let inverse = |a: &BigUint| a.modpow(&(&p - 2u32), &p);
+    let at = |poly: &[BigUint], x: &BigUint| poly.iter().rev().fold(BigUint::zero(), |acc, c| (acc * x + c) % &p);
+    let absorb = |state: &mut Vec<u8>, item: &[u8]| *state = Sha256::new().chain_update(item).chain_update(&*state).finalize().to_vec();
+    let limbs = |values: &[BigUint]| -> Vec<u8> {
+        values.iter().flat_map(|c| { let mut b = c.to_bytes_le(); b.resize(32, 0); b }).collect()
+    };
+    let next = &forged.stack[inverses(k + 1)];
+    assert_eq!(next.len(), 96);
+    for pad in 0u32.. {
+        let mut stack = forged.stack.clone();
+        let mut skipped = pad.to_le_bytes().to_vec();
+        skipped.resize(32, 0);
+        stack[classes(k)] = [&next[..64], &skipped, &next[64..]].concat();
+        let mut state = Vec::new();
+        for (entry, hashed) in stack[nq..].iter().zip(schedule.hashed()).rev() {
+            if hashed {
+                absorb(&mut state, entry);
+            }
+        }
+        let rho = BigUint::from_bytes_le(&state) % &p;
+        let mut total: Poly = Vec::new();
+        for relation in &forged.relations {
+            let odd = poly::twice_odd_part(relation);
+            total.resize(total.len().max(odd.len()), BigUint::zero());
+            for (i, c) in total.iter_mut().enumerate() {
+                *c = (&*c * &rho + odd.get(i).cloned().unwrap_or_default()) % &p;
+            }
+        }
+        let (quotient, _) = poly::div_p12(&total, 1);
+        let mut coefficients: Vec<BigUint> = quotient.iter().step_by(2).cloned().collect();
+        while coefficients.last().is_some_and(Zero::is_zero) {
+            coefficients.pop();
+        }
+        coefficients.resize(schedule.quotient, BigUint::zero());
+        let rev: Vec<BigUint> = coefficients.iter().rev().cloned().collect();
+        let mut chunks = vec![limbs(&rev[..2])];
+        chunks.extend(rev[2..].chunks_exact(6).map(limbs));
+        stack.splice(..nq, chunks);
+        for chunk in stack[..nq].iter().rev() {
+            absorb(&mut state, chunk);
+        }
+        let z = BigUint::from_bytes_le(&state) % &p;
+        let (mz, z2) = ((&p - &z) % &p, &z * &z % &p);
+        let class: Vec<BigUint> = forged.stack[classes(k)].chunks(32).map(BigUint::from_bytes_le).collect();
+        let g_true = at(&class, &z2);
+        let diff = |j: usize| (at(&forged.relations[j], &z) + &p - at(&forged.relations[j], &mz)) % &p;
+        // The groups before the last boundary, weighted as in the batched sum.
+        let constant = (0..k).fold(BigUint::zero(), |acc, j| (acc * &rho + diff(j)) % &p) * &rho % &p * &rho % &p;
+        // R_k(+-z) = P+-(G -+ z) and R_{k+1}(+-z) = (G +- z)^2 L+-.
+        let (gm, gp) = ((&g_true + &p - &z) % &p, (&g_true + &z) % &p);
+        let pp = at(&forged.relations[k], &z) * inverse(&gm) % &p;
+        let pm = at(&forged.relations[k], &mz) * inverse(&gp) % &p;
+        let lp = at(&forged.relations[k + 1], &z) * inverse(&(&gp * &gp % &p)) % &p;
+        let lm = at(&forged.relations[k + 1], &mz) * inverse(&(&gm * &gm % &p)) % &p;
+        let u = (z2.modpow(&BigUint::from(3u32), &p) + &p - 9u32) % &p;
+        let rhs = &z * ((&u * &u + 1u32) % &p) % &p * at(&coefficients, &z2) % &p;
+        // constant + rho (pp (G - z) - pm (G + z)) + lp (G + z)^2 - lm (G - z)^2 = rhs
+        let a = (&lp + &p - &lm) % &p;
+        let b = (&rho * ((&pp + &p - &pm) % &p) + 2u32 * &z % &p * ((&lp + &lm) % &p)) % &p;
+        let c = (&constant + &p - &rho * &z % &p * ((&pp + &pm) % &p) % &p + &z2 * &a % &p + &p - &rhs) % &p;
+        let disc = (&b * &b + &p * &p * 4u32 - 4u32 * &a % &p * &c % &p) % &p;
+        let root = disc.modpow(&((&p + 1u32) >> 2), &p);
+        if &root * &root % &p != disc {
+            continue;
+        }
+        let g = (&p - &b + &root) % &p * inverse(&(2u32 * &a % &p)) % &p;
+        // The reader repeats the 32-byte limb as all six class coefficients.
+        let s = (0..6u32).fold(BigUint::zero(), |acc, i| (acc + z2.modpow(&BigUint::from(i), &p)) % &p);
+        let mut limb = (g * inverse(&s) % &p).to_bytes_le();
+        limb.resize(32, 0);
+        stack[inverses(k)].extend(limb);
+        return stack;
+    }
+    unreachable!()
+}
+
+#[test]
+fn extra_step_inverse_limb_rejects() {
+    let (vk, proof, digest) = sp1();
+    let residue = honest_residue(&vk, &proof, &digest);
+    let forged = prove(&vk, &proof, &fr(digest + Fr::one()), Some(residue), None, None);
+    assert!(!forged.consistent);
+    let stack = class_from_extra_limb(&forged);
+    assert_eq!(failing_part(&vk, &stack), Some("step inverses"));
 }

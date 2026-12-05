@@ -10,7 +10,7 @@ differences contribute: the direct verifier walks projectively, commits the γ a
 `vk_x` with a projective comb of its own and tests G2 membership separately, where this one walks affinely with one
 hinted inverse per step, walks γ and δ in the script, shares that inverse with the comb and reads G2 membership off
 B's walk. With the nonce folded,
-the current version funds at 17,543 WU.
+the current version funds at 16,720 WU.
 
 ## Cost model
 
@@ -25,16 +25,16 @@ $$
   run time, so it doubles as a run-time benchmark.
 - When V binds, the spender buys budget by padding the witness with an item the script drops.
   `tools/measure.sh` finds the smallest padding that funds the spend.
-- The size of the padding shows which side binds. Here the bytes weigh 17,542 WU and the 174,881,238 varops need
-  17,539 WU, so the padding item is empty: bytes and execution are balanced.
+- The size of the padding shows which side binds. Here the bytes weigh 16,719 WU and the 166,697,356 varops need
+  16,720 WU, so the padding item is empty: bytes and execution are balanced.
 
 ## Verify, don't compute
 
 Script charges heavily for computation and little for reading witness data. So any expensive result that the
 prover can supply and the script can check cheaply becomes a hint:
 
-- **Inverses:** one hinted h per walk step, checked with one product (h·n₀n₁n₂n₃ = 1 or h·n₀n₁n₂ = 1). It is
-  shared by the three G2 walks and, in the 65 tangent steps of the 88, the comb round for `vk_x`.
+- **Inverses:** one hinted h per walk step, checked with one product (2h·n₀n₁n₂n₃ = 1 or h·n₀n₁n₂ = 1). It is
+  shared by the three G2 walks and, in the 64 tangent steps of the 87, the comb round for `vk_x`.
 - **Final exponentiation:** replaced by a residue witness c with c^λ = f·s, s in Fp6 (Novakovic and Eagen,
   ePrint 2024/640).
 - **Fp12 products:** replaced by random evaluation (next section).
@@ -100,7 +100,7 @@ the funded weight without it. Three of them are worth remembering beyond this ve
 - **G2 membership for free:** the Miller loop already walks B to [6x+2]B + ψ(B) − ψ²(B). Checking that its x
   equals that of ψ³(B) enforces φ(B) = O with φ = [6x+2] + ψ − ψ² + ψ³, which only G2 points satisfy, or B = O. The check costs a
   few products instead of an estimated 6,000 WU for a separate subgroup test.
-- **A comb that shares the step inverse:** `vk_x` is computed in 65 affine rounds, one in each tangent
+- **A comb that shares the step inverse:** `vk_x` is computed in 64 affine rounds, one in each tangent
   step, so each round's denominator rides on the step's hinted inverse.
 - **Lazy reduction:** Script numbers are arbitrary-precision integers, so a whole sum of products is formed
   unreduced and reduced once. Reducing every product and sum instead funds at about 24,400 WU (measured on the 18,333 WU version).
@@ -115,7 +115,7 @@ the funded weight without it. Three of them are worth remembering beyond this ve
   random oracle.
 - **Native field opcodes beat random evaluation and drop its one extra assumption:** with the draft
   field-register opcodes (branch `field-register`), the direct verifier funds at 14,604 WU with 136.5M execution
-  varops. Random evaluation with today's GSR opcodes needs 17,543 WU and 150.1M. The field-register witness is
+  varops. Random evaluation with today's GSR opcodes needs 16,720 WU and 141.6M. The field-register witness is
   10 items, 906 bytes, with no Fiat–Shamir assumption. The draft's charges for the field opcodes are
   placeholders, so this comparison holds only for them, and it runs on a local Core build with the draft's
   commits. It also replaces the γ and δ walks by line constants from

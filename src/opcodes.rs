@@ -25,7 +25,6 @@ pub const OP_TUCK: u8 = 0x7d;
 pub const OP_CAT: u8 = 0x7e;
 pub const OP_LEFT: u8 = 0x80;
 pub const OP_RIGHT: u8 = 0x81;
-pub const OP_SIZE: u8 = 0x82;
 pub const OP_AND: u8 = 0x84;
 pub const OP_EQUAL: u8 = 0x87;
 pub const OP_EQUALVERIFY: u8 = 0x88;
@@ -39,7 +38,6 @@ pub const OP_MOD: u8 = 0x97;
 pub const OP_LSHIFT: u8 = 0x98;
 pub const OP_RSHIFT: u8 = 0x99;
 pub const OP_LESSTHAN: u8 = 0x9f;
-pub const OP_GREATERTHAN: u8 = 0xa0;
 pub const OP_GREATERTHANOREQUAL: u8 = 0xa2;
 pub const OP_SHA256: u8 = 0xa8;
 

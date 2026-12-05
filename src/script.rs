@@ -100,13 +100,26 @@ pub(crate) const PAIR_INPUTS: usize = 2 + 3 * BLOCK + 2 + 1;
 /// Index of the stepped walk's current point `T`.
 pub(crate) const PAIR_T: usize = 2 + T_REGION;
 
+/// The bound of the running product `P+, P-` where a step program reads it.
+/// Its reduction is deferred: pair 0 reads a square (below `4p^2`), a residue
+/// product (below `p^2`) or a group's start (below `2p`); pair 1 reads pair 0's
+/// reduced product; pair 2 reads pair 1's unreduced product (below `p^2`).
+fn product_bound(pair: usize) -> BigUint {
+    let p = p();
+    match pair {
+        0 => &p * &p * 4u32,
+        1 => &p - 1u32,
+        _ => &p * &p,
+    }
+}
+
 /// Tangent step `T <- 2T`: slope `3 x^2 / (2 y) = x^2 conj(y) * (3/2) / |y|^2`.
 fn double_program(pair: usize) -> PairProgram {
     let p_index = 2 + 3 * BLOCK;
     let p = p();
     let mut bounds = vec![&p - 1u32; PAIR_INPUTS];
-    bounds[p_index] = &p * 2u32;
-    bounds[p_index + 1] = &p * 2u32;
+    bounds[p_index] = product_bound(pair);
+    bounds[p_index + 1] = product_bound(pair);
     for k in 0..3 {
         bounds[2 + k * FIXED + 2] = y_bias() + &p;
     }
@@ -197,8 +210,8 @@ fn add_program(sign: i64, pair: usize) -> PairProgram {
     let count = PAIR_INPUTS + 2;
     let p = p();
     let mut bounds = vec![&p - 1u32; count];
-    bounds[p_index] = &p * 2u32;
-    bounds[p_index + 1] = &p * 2u32;
+    bounds[p_index] = product_bound(pair);
+    bounds[p_index + 1] = product_bound(pair);
     // dx0, dx1 = xT + (-xQ) < 2p.
     bounds[p_index + 2] = &p * 2u32;
     bounds[p_index + 3] = &p * 2u32;
@@ -291,12 +304,16 @@ pub(crate) fn inverse_program(chord: bool) -> (Program, Vec<V>) {
     let comb = !chord;
     let base = 3 * BLOCK + 2;
     let count = base + if comb { COMB_ITEMS + 2 } else { 1 };
-    let wide: Vec<usize> = if comb {
-        vec![base - 2, base - 1, base + 3, base + 4]
-    } else {
-        vec![base - 2, base - 1]
-    };
-    let (mut program, inputs) = bounded(count, &wide);
+    let p = p();
+    let mut bounds = vec![&p - 1u32; count];
+    // P+, P- pass through as pair 0 will read them.
+    bounds[base - 2] = product_bound(0);
+    bounds[base - 1] = product_bound(0);
+    if comb {
+        bounds[base + 3] = &p * 2u32;
+        bounds[base + 4] = &p * 2u32;
+    }
+    let (mut program, inputs) = Program::with_bounds(bounds);
     let comb_names = if comb { "cx cy ex n1 d1 d2 dd n3" } else { "" };
     program.name(&inputs, &format!("{} pp pm {comb_names} h", pair_names()));
     let h = inputs[count - 1];
@@ -920,7 +937,6 @@ impl Schedule {
     }
 
     /// Number of step inverses in each segment separated by `Op::GroupEnd` (all 2 or 3).
-    #[cfg(test)]
     pub(crate) fn segment_lengths(&self) -> Vec<usize> {
         let mut lengths = Vec::new();
         let mut count = 0;
@@ -939,8 +955,11 @@ impl Schedule {
     }
 
     /// Whether each witness item above the quotient, deepest first, enters the
-    /// transcript. Packed step-inverse chunks (one per group segment) and the
-    /// claimed vk_x are fixed by the hashed items, so they are not hashed.
+    /// transcript. The claimed vk_x and the step-inverse chunks (one per
+    /// segment) are left out: the comb and the checks against the denominators
+    /// fix them modulo p from the hashed items. That needs every item to play
+    /// only the role its position gives it, so the script reads a fixed number
+    /// of limbs from each, never as many as the item's size allows.
     pub(crate) fn hashed(&self) -> Vec<bool> {
         let mut out = vec![true; PROOF_ITEMS - 2];
         out.extend([false, false]);
@@ -1151,10 +1170,11 @@ fn comb_select(out: &mut Vec<u8>, above: usize) {
 /// The verifier script for a verifying key with one public input. It leaves
 /// one true item.
 ///
-/// Witness, deepest first: the quotient `Q` (highest coefficient first),
-/// `gc (6), B (4), A (2), C (2)`, the public input, `vk_x (2)`, then the hints
-/// in the order the script uses them: one inverse per walk step and one item
-/// of six 32-byte coefficients per group.
+/// Witness, deepest first: the quotient `Q` (highest coefficient first, a
+/// chunk of two 32-byte limbs and then chunks of six), `gc` (six limbs), `B`
+/// and `A` (six), `C` (two), the public input, `vk_x (2)`, then for each segment
+/// of the loop one item with its step inverses (two or three limbs, as the
+/// schedule fixes), with the group's class (six limbs) between segments.
 pub fn verifier_script(vk: &VerifyingKey<Bn254>) -> Vec<u8> {
     labelled_script(vk).0
 }
@@ -1259,24 +1279,24 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
         out.extend([OP_NOT, OP_VERIFY, OP_3, OP_EQUALVERIFY]);
         out.extend([OP_FROMALTSTACK; 7]);
     });
-    let unpack_hints = |out: &mut Vec<u8>| {
-        // Uniformly unpack a 2-limb (64B) or 3-limb (96B) step-inverse chunk
-        // onto the altstack (first step on top) so all 35 group boundaries are identical.
-        out.extend([OP_FROMALTSTACK, OP_DUP]);
-        push_index(out, 32);
-        out.extend([OP_LEFT, OP_SWAP, OP_SIZE]);
-        push_index(out, 32);
-        out.extend([OP_SUB, OP_RIGHT, OP_SIZE]);
-        push_index(out, 32);
-        out.extend([OP_GREATERTHAN, OP_IF]);
-        unpack2(out);
-        out.extend([OP_TOALTSTACK, OP_ENDIF, OP_TOALTSTACK, OP_TOALTSTACK]);
+    // Unpack a segment's step-inverse chunk onto the altstack, first step on
+    // top. The schedule fixes the number of limbs: if the witness chose it, an
+    // extra limb, which is not hashed, would be read as the next class.
+    let segments = schedule.segment_lengths();
+    let unpack_hints = |out: &mut Vec<u8>, segment: usize| {
+        out.push(OP_FROMALTSTACK);
+        match segments[segment] {
+            2 => unpack2(out),
+            3 => unpack3(out),
+            steps => panic!("a segment of {steps} steps"),
+        }
+        out.extend(vec![OP_TOALTSTACK; segments[segment]]);
     };
     s.part("public input and comb table", |out| {
         comb_data(out, &key);
         // Unpack the first segment's step inverses on the altstack, then push
         // acc, M, cy, cx over them (cx on top).
-        unpack_hints(out);
+        unpack_hints(out, 0);
         out.extend([OP_0, OP_TOALTSTACK, OP_TOALTSTACK]);
         push_number(out, &key.start[0]);
         push_number(out, &key.start[1]);
@@ -1507,6 +1527,7 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
             }
         });
     };
+    let mut segment = 0;
     for op in &schedule.ops {
         match *op {
             Op::Square => s.part("squarings", |out| out.extend(&square)),
@@ -1534,17 +1555,20 @@ pub fn labelled_script(vk: &VerifyingKey<Bn254>) -> (Vec<u8>, Vec<Part>) {
                 });
                 step(&mut s, true, "chord steps", &add[if sign > 0 { 0 } else { 1 }]);
             }
-            Op::GroupEnd => s.part("group boundaries", |out| {
-                // Altstack top: cx, cy, M, acc, g_chunk. Tuck M onto altstack during group_end.
-                out.extend([OP_FROMALTSTACK; 5]);
-                out.extend([OP_ROT, OP_TOALTSTACK]);
-                unpack6(out);
-                out.extend(&group_end);
-                out.push(OP_FROMALTSTACK);
-                // Unpack the next segment's step inverses before pushing acc, M, cy, cx back.
-                unpack_hints(out);
-                out.extend([OP_SWAP, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
-            }),
+            Op::GroupEnd => {
+                segment += 1;
+                s.part("group boundaries", |out| {
+                    // Altstack top: cx, cy, M, acc, g_chunk. Tuck M onto altstack during group_end.
+                    out.extend([OP_FROMALTSTACK; 5]);
+                    out.extend([OP_ROT, OP_TOALTSTACK]);
+                    unpack6(out);
+                    out.extend(&group_end);
+                    out.push(OP_FROMALTSTACK);
+                    // Unpack the next segment's step inverses before pushing acc, M, cy, cx back.
+                    unpack_hints(out, segment);
+                    out.extend([OP_SWAP, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK, OP_TOALTSTACK]);
+                })
+            }
             Op::Tail => s.part("tail factors", |out| out.extend(&tail)),
         }
     }
